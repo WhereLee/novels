@@ -27,7 +27,7 @@ from .auth import (
 from .config import ROOT, settings
 from .db import SessionLocal, engine, get_session
 from .logging_setup import request_id_var, setup_logging
-from .models import Conversation, Message, User
+from .models import Compression, Conversation, Message, User
 from .redis_client import redis
 from .schemas import (
     ChatRequest,
@@ -396,6 +396,13 @@ async def messages(
         ).where(Message.conversation_id == conv.id)
     )
     tin, tout, count = totals.one()
+    context_estimate = await compression.estimate_context_tokens(session, conv)
+    last_kind = await session.scalar(
+        select(Compression.kind)
+        .where(Compression.conversation_id == conv.id)
+        .order_by(Compression.id.desc())
+        .limit(1)
+    )
     return {
         "conversation": conv_dict(conv),
         "summary": conv.summary,
@@ -403,6 +410,8 @@ async def messages(
         "messages": [msg_dict(m) for m in rows],
         "totals": {"tokens_in": tin, "tokens_out": tout, "message_count": count},
         "has_more": has_more,
+        "context_estimate": context_estimate,
+        "last_compression_kind": last_kind,
     }
 
 

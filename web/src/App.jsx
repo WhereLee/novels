@@ -13,6 +13,7 @@ import AuthScreen from "./components/AuthScreen.jsx";
 import Markdown from "./components/Markdown.jsx";
 import MessageRow from "./components/MessageRow.jsx";
 import ConfirmDialog from "./components/ConfirmDialog.jsx";
+import ContextMeter from "./components/ContextMeter.jsx";
 import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
 
@@ -50,7 +51,12 @@ export default function App() {
     context_budget: 650000,
     context_trigger: 520000,
   });
-  const [compInfo, setCompInfo] = useState({ summary: null, untilId: null });
+  const [compInfo, setCompInfo] = useState({
+    summary: null,
+    untilId: null,
+    kind: null,
+  });
+  const [ctxEstimate, setCtxEstimate] = useState(0);
   const [compression, setCompression] = useState(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState(null);
@@ -78,6 +84,15 @@ export default function App() {
     : [];
   const lastArchivedId = archived.length ? archived[archived.length - 1].id : null;
   const archivedCount = archived.length;
+  const ctxBudget = activeConv?.context_limit || budget.context_budget;
+  const ctxRatio = budget.context_budget
+    ? budget.context_trigger / budget.context_budget
+    : 0.8;
+  const ctxTrigger = Math.round(ctxBudget * ctxRatio);
+  const ctxUsed = ctxEstimate;
+  const ctxPct = ctxBudget
+    ? Math.min(100, Math.round((ctxUsed / ctxBudget) * 100))
+    : 0;
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -93,7 +108,12 @@ export default function App() {
     if (!id) return;
     const data = await api.getMessages(id);
     setTotals(data.totals);
-    setCompInfo({ summary: data.summary, untilId: data.summary_until_id });
+    setCompInfo({
+      summary: data.summary,
+      untilId: data.summary_until_id,
+      kind: data.last_compression_kind || null,
+    });
+    setCtxEstimate(data.context_estimate ?? 0);
     if (merge) {
       setMessages((prev) => mergeMessages(prev, data.messages));
     } else {
@@ -113,8 +133,9 @@ export default function App() {
       setActiveId(null);
       setMessages([]);
       setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
-      setCompInfo({ summary: null, untilId: null });
-      setCompression(null);
+      setCompInfo({ summary: null, untilId: null, kind: null });
+    setCtxEstimate(0);
+    setCompression(null);
       setError("该会话已不存在，可能已在别处删除");
     }
   }, []);
@@ -132,16 +153,25 @@ export default function App() {
       } else if (ev.type === "conversation.deleted") {
         handleStaleConversation(ev.id);
       } else if (ev.type === "compression.started") {
-        setCompression({ phase: "started", chunk: 0, total: 0 });
+        setCompression({ phase: "started", kind: ev.kind, chunk: 0, total: 0 });
       } else if (ev.type === "compression.progress") {
-        setCompression({ phase: "progress", chunk: ev.chunk, total: ev.total });
+        setCompression((prev) => ({
+          ...(prev || {}),
+          phase: "progress",
+          chunk: ev.chunk,
+          total: ev.total,
+        }));
       } else if (ev.type === "compression.finished") {
-        setCompression({ phase: "finished" });
+        setCompression((prev) => ({ ...(prev || {}), phase: "finished" }));
         const id = activeIdRef.current;
         if (id === ev.conversation_id) refreshMessages(id);
         refreshConversations();
       } else if (ev.type === "compression.failed") {
-        setCompression({ phase: "failed", message: ev.message });
+        setCompression((prev) => ({
+          ...(prev || {}),
+          phase: "failed",
+          message: ev.message,
+        }));
       }
     },
     [handleStaleConversation, refreshMessages, refreshConversations]
@@ -250,7 +280,8 @@ export default function App() {
     setError(null);
     setMessages([]);
     setHasMore(false);
-    setCompInfo({ summary: null, untilId: null });
+    setCompInfo({ summary: null, untilId: null, kind: null });
+    setCtxEstimate(0);
     setSummaryOpen(false);
     setSidebarOpen(false);
     const conv = conversations.find((c) => c.id === id);
@@ -296,7 +327,8 @@ export default function App() {
     setStreaming("");
     setStreamReasoning("");
     setPhase(null);
-    setCompInfo({ summary: null, untilId: null });
+    setCompInfo({ summary: null, untilId: null, kind: null });
+    setCtxEstimate(0);
     setSummaryOpen(false);
     setError(null);
     setSidebarOpen(false);
@@ -452,6 +484,22 @@ export default function App() {
     setConfirmDialog({ type: "compress" });
   };
 
+  const toggleAutoCompress = async () => {
+    if (!activeConv || busy) return;
+    const next = !(activeConv.auto_compress !== false);
+    try {
+      const r = await api.patchConversation(activeConv.id, {
+        auto_compress: next,
+      });
+      setConversations((prev) =>
+        prev.map((c) => (c.id === r.conversation.id ? r.conversation : c))
+      );
+    } catch (e) {
+      if (e.status === 401) setUser(null);
+      else setError(e.message);
+    }
+  };
+
   const performCompress = async () => {
     if (!activeId) return;
     try {
@@ -529,25 +577,16 @@ export default function App() {
           </div>
           {activeConv && (
             <div className="topbar-actions">
-              <span className="ctx-meter" title="最近一次请求的上下文大小 / 预算">
-                {activeConv.context_tokens
-                  ? `≈ ${fmt(activeConv.context_tokens)} / ${fmt(
-                      activeConv.context_limit || budget.context_budget
-                    )}`
-                  : `— / ${fmt(
-                      activeConv.context_limit || budget.context_budget
-                    )}`}
-              </span>
-              <button
-                className="compress-btn"
-                onClick={compressNow}
-                disabled={
-                  busy || (compression && compression.phase !== "failed")
-                }
-                title="将较早消息压缩为摘要，保留最近一段原文"
-              >
-                压缩上下文
-              </button>
+              <ContextMeter
+                pct={ctxPct}
+                used={ctxUsed}
+                budget={ctxBudget}
+                trigger={ctxTrigger}
+                autoCompress={activeConv.auto_compress !== false}
+                compressDisabled={busy || !!compression}
+                onToggleAuto={toggleAutoCompress}
+                onCompress={compressNow}
+              />
             </div>
           )}
         </header>
@@ -595,7 +634,8 @@ export default function App() {
                 {m.id === lastArchivedId && (
                   <div className="archive-divider">
                     <button onClick={() => setSummaryOpen(true)}>
-                      以上 {archivedCount} 条已压缩为摘要 · 点击查看
+                      以上 {archivedCount} 条已压缩为摘要
+                      {compInfo.kind === "auto" ? "（自动）" : ""} · 点击查看
                     </button>
                   </div>
                 )}
@@ -622,12 +662,22 @@ export default function App() {
         <div className="dock">
           {compression && (
             <div className={`compress-status ${compression.phase}`}>
-              {compression.phase === "started" && "正在压缩上下文…"}
+              {compression.phase === "started" &&
+                (compression.kind === "auto"
+                  ? "上下文接近预算，正在自动压缩…"
+                  : "正在压缩上下文…")}
               {compression.phase === "progress" &&
-                `正在压缩上下文 · 第 ${compression.chunk}/${compression.total} 段`}
-              {compression.phase === "finished" && "上下文压缩完成"}
+                `${compression.kind === "auto" ? "自动压缩" : "正在压缩"} · 第 ${
+                  compression.chunk
+                }/${compression.total} 段`}
+              {compression.phase === "finished" &&
+                (compression.kind === "auto"
+                  ? "自动压缩完成"
+                  : "上下文压缩完成")}
               {compression.phase === "failed" &&
-                `压缩失败：${compression.message || "请稍后重试"}`}
+                `${compression.kind === "auto" ? "自动压缩" : "压缩"}失败：${
+                  compression.message || "请稍后重试"
+                }`}
             </div>
           )}
           <Composer
