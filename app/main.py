@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -112,44 +113,80 @@ async def chat(req: ChatRequest, request: Request):
 
     async def event_stream():
         yield sse({"type": "meta", "conversation": conv, "user_message_id": user_msg_id})
-        parts: list[str] = []
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         tokens_in: int | None = None
         tokens_out: int | None = None
+        t_reasoning: float | None = None
+        t_content: float | None = None
         try:
             stream = await llm.stream_chat(model, history)
             async with stream:
                 async for chunk in stream:
                     if chunk.choices:
                         delta = chunk.choices[0].delta
+                        rc = getattr(delta, "reasoning_content", None)
+                        if rc:
+                            if t_reasoning is None:
+                                t_reasoning = time.monotonic()
+                            reasoning_parts.append(rc)
+                            yield sse({"type": "reasoning", "text": rc})
                         text = getattr(delta, "content", None)
                         if text:
-                            parts.append(text)
+                            if t_content is None:
+                                t_content = time.monotonic()
+                            content_parts.append(text)
                             yield sse({"type": "delta", "text": text})
                     usage = getattr(chunk, "usage", None)
                     if usage:
                         tokens_in = usage.prompt_tokens
                         tokens_out = usage.completion_tokens
         except asyncio.CancelledError:
-            _persist_partial(conv["id"], parts, tokens_in, tokens_out)
+            _persist_partial(
+                conv["id"],
+                content_parts,
+                reasoning_parts,
+                t_reasoning,
+                t_content,
+                tokens_in,
+                tokens_out,
+            )
             raise
         except Exception as e:
-            _persist_partial(conv["id"], parts, tokens_in, tokens_out)
+            _persist_partial(
+                conv["id"],
+                content_parts,
+                reasoning_parts,
+                t_reasoning,
+                t_content,
+                tokens_in,
+                tokens_out,
+            )
             yield sse({"type": "error", "message": llm.describe_error(e)})
             return
 
-        text = "".join(parts)
-        if text:
-            mid = db.add_message(conv["id"], "assistant", text, tokens_in, tokens_out)
-            yield sse(
-                {
-                    "type": "done",
-                    "message_id": mid,
-                    "tokens_in": tokens_in,
-                    "tokens_out": tokens_out,
-                }
-            )
-        else:
+        text = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
+        if not text and not reasoning:
             yield sse({"type": "error", "message": "模型没有返回内容，再试一次"})
+            return
+        mid = db.add_message(
+            conv["id"],
+            "assistant",
+            text,
+            tokens_in,
+            tokens_out,
+            reasoning or None,
+            _reasoning_ms(t_reasoning, t_content),
+        )
+        yield sse(
+            {
+                "type": "done",
+                "message_id": mid,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+            }
+        )
 
     return StreamingResponse(
         event_stream(),
@@ -158,12 +195,36 @@ async def chat(req: ChatRequest, request: Request):
     )
 
 
+def _reasoning_ms(
+    t_reasoning: float | None, t_content: float | None
+) -> int | None:
+    if t_reasoning is None:
+        return None
+    end = t_content if t_content is not None else time.monotonic()
+    return max(0, int((end - t_reasoning) * 1000))
+
+
 def _persist_partial(
-    cid: str, parts: list[str], tokens_in: int | None, tokens_out: int | None
+    cid: str,
+    parts: list[str],
+    reasoning_parts: list[str],
+    t_reasoning: float | None,
+    t_content: float | None,
+    tokens_in: int | None,
+    tokens_out: int | None,
 ) -> None:
     text = "".join(parts)
-    if text:
-        db.add_message(cid, "assistant", text, tokens_in, tokens_out)
+    reasoning = "".join(reasoning_parts)
+    if text or reasoning:
+        db.add_message(
+            cid,
+            "assistant",
+            text,
+            tokens_in,
+            tokens_out,
+            reasoning or None,
+            _reasoning_ms(t_reasoning, t_content),
+        )
 
 
 if WEB_DIST.is_dir():

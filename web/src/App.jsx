@@ -3,6 +3,7 @@ import { api, streamChat } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import Composer from "./components/Composer.jsx";
 import Markdown from "./components/Markdown.jsx";
+import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
 
 const STARTERS = [
@@ -22,6 +23,8 @@ export default function App() {
   const [model, setModel] = useState(null);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState("");
+  const [streamReasoning, setStreamReasoning] = useState("");
+  const [phase, setPhase] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -30,6 +33,9 @@ export default function App() {
   const convRef = useRef(null);
   const activeIdRef = useRef(null);
   const streamTextRef = useRef("");
+  const streamReasoningRef = useRef("");
+  const reasoningStartRef = useRef(null);
+  const phaseRef = useRef(null);
   const threadRef = useRef(null);
   const pinnedRef = useRef(true);
 
@@ -48,15 +54,24 @@ export default function App() {
 
   const refreshMessages = useCallback(async (id) => {
     if (!id) return;
-    try {
-      const data = await api.getMessages(id);
-      setMessages(data.messages);
-      setTotals(data.totals);
-      setConversations((prev) => {
-        const rest = prev.filter((c) => c.id !== id);
-        return [data.conversation, ...rest];
-      });
-    } catch {}
+    const data = await api.getMessages(id);
+    setMessages(data.messages);
+    setTotals(data.totals);
+    setConversations((prev) => {
+      const rest = prev.filter((c) => c.id !== id);
+      return [data.conversation, ...rest];
+    });
+  }, []);
+
+  const handleStaleConversation = useCallback((id) => {
+    setConversations((prev) => prev.filter((c) => c.id !== id));
+    if (activeIdRef.current === id) {
+      activeIdRef.current = null;
+      setActiveId(null);
+      setMessages([]);
+      setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
+      setError("该会话已不存在，可能已在别处删除");
+    }
   }, []);
 
   useEffect(() => {
@@ -73,10 +88,26 @@ export default function App() {
   }, [refreshConversations]);
 
   useEffect(() => {
+    const onFocus = async () => {
+      if (abortRef.current) return;
+      try {
+        const data = await api.listConversations();
+        setConversations(data.conversations);
+        const id = activeIdRef.current;
+        if (id && !data.conversations.some((c) => c.id === id)) {
+          handleStaleConversation(id);
+        }
+      } catch {}
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [handleStaleConversation]);
+
+  useEffect(() => {
     const el = threadRef.current;
     if (!el || !pinnedRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages, streaming, busy, activeId]);
+  }, [messages, streaming, streamReasoning, busy, activeId]);
 
   const onThreadScroll = () => {
     const el = threadRef.current;
@@ -95,7 +126,12 @@ export default function App() {
     setSidebarOpen(false);
     const conv = conversations.find((c) => c.id === id);
     if (conv) setModel(conv.model);
-    await refreshMessages(id);
+    try {
+      await refreshMessages(id);
+    } catch (e) {
+      if (e.status === 404) handleStaleConversation(id);
+      else setError(e.message);
+    }
   };
 
   const newChat = () => {
@@ -145,7 +181,12 @@ export default function App() {
     setError(null);
     setBusy(true);
     setStreaming("");
+    setStreamReasoning("");
+    setPhase(null);
     streamTextRef.current = "";
+    streamReasoningRef.current = "";
+    reasoningStartRef.current = null;
+    phaseRef.current = null;
     const startingId = activeId;
     convRef.current = startingId;
     const controller = new AbortController();
@@ -179,7 +220,19 @@ export default function App() {
               ev.conversation,
               ...prev.filter((c) => c.id !== ev.conversation.id),
             ]);
+          } else if (ev.type === "reasoning") {
+            if (reasoningStartRef.current == null) {
+              reasoningStartRef.current = Date.now();
+              phaseRef.current = "reasoning";
+              setPhase("reasoning");
+            }
+            streamReasoningRef.current += ev.text;
+            setStreamReasoning(streamReasoningRef.current);
           } else if (ev.type === "delta") {
+            if (phaseRef.current !== "content") {
+              phaseRef.current = "content";
+              setPhase("content");
+            }
             streamTextRef.current += ev.text;
             setStreaming(streamTextRef.current);
           } else if (ev.type === "error") {
@@ -193,12 +246,21 @@ export default function App() {
         setMessages((prev) => prev.filter((m) => m.id !== localId));
         setInput((v) => v || content);
       }
+      if (e.status === 404 && startingId) handleStaleConversation(startingId);
     } finally {
       abortRef.current = null;
       setBusy(false);
       setStreaming("");
+      setStreamReasoning("");
+      setPhase(null);
       const id = convRef.current || startingId;
-      if (id && id === activeIdRef.current) await refreshMessages(id);
+      if (id && id === activeIdRef.current) {
+        try {
+          await refreshMessages(id);
+        } catch (e) {
+          if (e.status === 404) handleStaleConversation(id);
+        }
+      }
       await refreshConversations();
     }
   };
@@ -269,6 +331,12 @@ export default function App() {
                 {m.role === "assistant" ? (
                   <>
                     <div className="msg-role">MiMo</div>
+                    {m.reasoning ? (
+                      <ThinkingBlock
+                        text={m.reasoning}
+                        reasoningMs={m.reasoning_ms}
+                      />
+                    ) : null}
                     <Markdown>{m.content}</Markdown>
                     {m.tokens_out != null && (
                       <div className="msg-tokens">
@@ -285,6 +353,13 @@ export default function App() {
             {busy && (
               <article className="msg assistant">
                 <div className="msg-role">MiMo</div>
+                {streamReasoning ? (
+                  <ThinkingBlock
+                    text={streamReasoning}
+                    live={phase === "reasoning"}
+                    liveStart={reasoningStartRef.current}
+                  />
+                ) : null}
                 {streaming ? <Markdown>{streaming}</Markdown> : null}
                 <span className="caret" />
               </article>

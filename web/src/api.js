@@ -6,7 +6,9 @@ async function jsonFetch(url, options) {
       const body = await res.json();
       if (body.detail) message = body.detail;
     } catch {}
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }

@@ -366,6 +366,82 @@ a:focus-visible {
   color: var(--faint);
 }
 
+/* ---------- thinking ---------- */
+
+.think {
+  margin-bottom: 14px;
+}
+
+.think-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: color 0.12s;
+}
+
+.think-head:hover {
+  color: var(--ink-2);
+}
+
+.think-head svg {
+  flex: none;
+  opacity: 0.7;
+  transition: transform 0.2s ease;
+}
+
+.think-head[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.think-meta {
+  color: var(--faint);
+}
+
+.think-head.live .think-title,
+.think-head.live .think-meta {
+  color: var(--accent);
+}
+
+.think-head.live .think-meta {
+  opacity: 0.75;
+}
+
+.think-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s ease;
+}
+
+.think-wrap.open {
+  grid-template-rows: 1fr;
+}
+
+.think-body {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.think-scroll {
+  margin-top: 8px;
+  padding: 2px 0 2px 14px;
+  border-left: 1px solid var(--line-strong);
+  max-height: 260px;
+  overflow-y: auto;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
 .caret {
   display: inline-block;
   width: 8px;

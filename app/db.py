@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS messages (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
   role TEXT NOT NULL,
   content TEXT NOT NULL,
+  reasoning TEXT,
+  reasoning_ms INTEGER,
   tokens_in INTEGER,
   tokens_out INTEGER,
   created_at INTEGER NOT NULL
@@ -30,6 +32,11 @@ def init_db() -> None:
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
     with connect() as conn:
         conn.executescript(SCHEMA)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(messages)")}
+        if "reasoning" not in cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reasoning TEXT")
+        if "reasoning_ms" not in cols:
+            conn.execute("ALTER TABLE messages ADD COLUMN reasoning_ms INTEGER")
 
 
 @contextmanager
@@ -122,12 +129,24 @@ def add_message(
     content: str,
     tokens_in: int | None = None,
     tokens_out: int | None = None,
+    reasoning: str | None = None,
+    reasoning_ms: int | None = None,
 ) -> int:
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO messages (conversation_id,role,content,tokens_in,tokens_out,created_at)"
-            " VALUES (?,?,?,?,?,?)",
-            (cid, role, content, tokens_in, tokens_out, _now()),
+            "INSERT INTO messages"
+            " (conversation_id,role,content,reasoning,reasoning_ms,tokens_in,tokens_out,created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (
+                cid,
+                role,
+                content,
+                reasoning,
+                reasoning_ms,
+                tokens_in,
+                tokens_out,
+                _now(),
+            ),
         )
         c.execute("UPDATE conversations SET updated_at=? WHERE id=?", (_now(), cid))
     return cur.lastrowid
