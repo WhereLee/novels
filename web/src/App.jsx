@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, streamChat } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import Composer from "./components/Composer.jsx";
+import AuthScreen from "./components/AuthScreen.jsx";
 import Markdown from "./components/Markdown.jsx";
 import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
@@ -15,6 +16,8 @@ const STARTERS = [
 const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
 
 export default function App() {
+  const [user, setUser] = useState(null);
+  const [booting, setBooting] = useState(true);
   const [conversations, setConversations] = useState([]);
   const [activeId, setActiveId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -48,7 +51,8 @@ export default function App() {
       const data = await api.listConversations();
       setConversations(data.conversations);
     } catch (e) {
-      setError(e.message);
+      if (e.status === 401) setUser(null);
+      else setError(e.message);
     }
   }, []);
 
@@ -74,18 +78,62 @@ export default function App() {
     }
   }, []);
 
+  const handleServerEvent = useCallback(
+    (ev) => {
+      if (
+        ev.type === "conversation.created" ||
+        ev.type === "conversation.updated"
+      ) {
+        setConversations((prev) => {
+          const rest = prev.filter((c) => c.id !== ev.conversation.id);
+          return [ev.conversation, ...rest];
+        });
+      } else if (ev.type === "conversation.deleted") {
+        handleStaleConversation(ev.id);
+      }
+    },
+    [handleStaleConversation]
+  );
+
   useEffect(() => {
     (async () => {
       try {
-        const m = await api.models();
-        setModels(m.models);
-        setModel(m.default);
+        const data = await api.me();
+        setUser(data.user);
       } catch (e) {
-        setError(e.message);
+        if (e.status !== 401) setError(e.message);
+      } finally {
+        setBooting(false);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const m = await api.models();
+        if (cancelled) return;
+        setModels(m.models);
+        setModel((prev) => prev || m.default);
+      } catch (e) {
+        if (e.status === 401) setUser(null);
+        else setError(e.message);
       }
       await refreshConversations();
     })();
-  }, [refreshConversations]);
+    const es = new EventSource("/api/events");
+    es.onmessage = (e) => {
+      try {
+        handleServerEvent(JSON.parse(e.data));
+      } catch {}
+    };
+    return () => {
+      cancelled = true;
+      es.close();
+    };
+  }, [user, refreshConversations, handleServerEvent]);
 
   useEffect(() => {
     const onFocus = async () => {
@@ -130,6 +178,7 @@ export default function App() {
       await refreshMessages(id);
     } catch (e) {
       if (e.status === 404) handleStaleConversation(id);
+      else if (e.status === 401) setUser(null);
       else setError(e.message);
     }
   };
@@ -241,6 +290,7 @@ export default function App() {
         },
       });
     } catch (e) {
+      if (e.status === 401) setUser(null);
       if (e.name !== "AbortError") setError(e.message);
       if (!metaReceived) {
         setMessages((prev) => prev.filter((m) => m.id !== localId));
@@ -259,11 +309,44 @@ export default function App() {
           await refreshMessages(id);
         } catch (e) {
           if (e.status === 404) handleStaleConversation(id);
+          else if (e.status === 401) setUser(null);
         }
       }
       await refreshConversations();
     }
   };
+
+  const logout = async () => {
+    abortRef.current?.abort();
+    try {
+      await api.logout();
+    } catch {}
+    setUser(null);
+    setConversations([]);
+    setModels([]);
+    setActiveId(null);
+    activeIdRef.current = null;
+    setMessages([]);
+    setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
+    setStreaming("");
+    setStreamReasoning("");
+    setPhase(null);
+    setError(null);
+  };
+
+  if (booting) {
+    return (
+      <div className="boot">
+        <span className="wordmark boot-wordmark">
+          novels<span className="dot">.</span>
+        </span>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen onAuthed={setUser} />;
+  }
 
   return (
     <div className="app">
@@ -271,6 +354,8 @@ export default function App() {
         conversations={conversations}
         activeId={activeId}
         open={sidebarOpen}
+        user={user}
+        onLogout={logout}
         onClose={() => setSidebarOpen(false)}
         onSelect={selectConversation}
         onNew={newChat}

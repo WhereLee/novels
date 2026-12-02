@@ -4,10 +4,12 @@ export default function Sidebar({
   conversations,
   activeId,
   open,
+  user,
   onClose,
   onSelect,
   onNew,
   onDelete,
+  onLogout,
 }) {
   return (
     <>
@@ -57,8 +59,15 @@ export default function Sidebar({
         </nav>
 
         <div className="sidebar-foot">
-          <span className="foot-dot" />
-          MiMo · 数据存于本地
+          <span className="foot-left">
+            <span className="foot-dot" />
+            <span className="foot-user" title={user?.username}>
+              {user?.username}
+            </span>
+          </span>
+          <button className="logout-btn" onClick={onLogout}>
+            退出
+          </button>
         </div>
       </aside>
     </>

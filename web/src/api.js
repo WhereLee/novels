@@ -14,6 +14,20 @@ async function jsonFetch(url, options) {
 }
 
 export const api = {
+  me: () => jsonFetch("/api/auth/me"),
+  login: (username, password) =>
+    jsonFetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    }),
+  register: (username, password) =>
+    jsonFetch("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => jsonFetch("/api/auth/logout", { method: "POST" }),
   listConversations: () => jsonFetch("/api/conversations"),
   deleteConversation: (id) =>
     jsonFetch(`/api/conversations/${id}`, { method: "DELETE" }),
