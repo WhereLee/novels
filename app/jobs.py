@@ -144,12 +144,55 @@ async def _process(entry_id: str, raw: str) -> None:
         await redis.delete(f"novels:convjob:{conv_id}")
 
 
+RECLAIM_IDLE_MS = 300_000
+RECLAIM_INTERVAL_S = 60
+
+
+async def _reclaim_stale(name: str) -> None:
+    try:
+        pending = await consumer_redis.xpending_range(
+            STREAM, GROUP, min="-", max="+", count=5, idle=RECLAIM_IDLE_MS
+        )
+    except Exception:
+        logger.warning("xpending failed during reclaim")
+        return
+    for entry in pending:
+        message_id = entry.get("message_id")
+        if not message_id:
+            continue
+        try:
+            claimed = await consumer_redis.xclaim(
+                STREAM,
+                GROUP,
+                name,
+                min_idle_time=RECLAIM_IDLE_MS,
+                message_ids=[message_id],
+            )
+        except Exception:
+            logger.warning("xclaim failed for %s", message_id)
+            continue
+        for entry_id, fields in claimed:
+            if not fields:
+                await consumer_redis.xack(STREAM, GROUP, entry_id)
+                continue
+            logger.warning("reclaiming stale job %s", entry_id)
+            try:
+                await _process(entry_id, fields.get("data", "{}"))
+            finally:
+                await consumer_redis.xack(STREAM, GROUP, entry_id)
+                await consumer_redis.xdel(STREAM, entry_id)
+
+
 async def consumer_loop(stop_event: asyncio.Event) -> None:
     await ensure_group()
     name = consumer_name()
     logger.info("compression consumer started name=%s", name)
+    last_reclaim = 0.0
     while not stop_event.is_set():
         try:
+            if time.monotonic() - last_reclaim > RECLAIM_INTERVAL_S:
+                last_reclaim = time.monotonic()
+                await _reclaim_stale(name)
             resp = await consumer_redis.xreadgroup(
                 GROUP, name, {STREAM: ">"}, count=1, block=3000
             )
