@@ -1,15 +1,17 @@
 import logging
 import time
 
-from fastapi import HTTPException
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import events, llm
-from .config import settings
-from .models import Compression, Conversation, Message
-from .redis_client import redis
-from .serializers import conv_dict
+from ..core.config import settings
+from ..core.errors import ServiceError
+from ..core.redis import redis
+from ..models import Compression, Conversation, Message
+from ..repositories import compressions as compressions_repo
+from ..repositories import conversations as conversations_repo
+from ..repositories import messages as messages_repo
+from ..schemas.serializers import conv_dict
+from . import event_bus, llm
 
 logger = logging.getLogger("novels.compression")
 
@@ -35,23 +37,15 @@ def chars_per_token(conv: Conversation) -> float:
     return DEFAULT_CHARS_PER_TOKEN
 
 
-async def context_chars(session: AsyncSession, conv: Conversation) -> int:
-    stmt = select(
-        func.coalesce(func.sum(func.length(Message.content)), 0)
-    ).where(Message.conversation_id == conv.id)
-    if conv.summary_until_id:
-        stmt = stmt.where(Message.id > conv.summary_until_id)
-    total = int(await session.scalar(stmt) or 0)
-    if conv.summary:
-        total += len(conv.summary)
-    return total
-
-
 async def estimate_context_tokens(
     session: AsyncSession, conv: Conversation, extra_chars: int = 0
 ) -> int:
-    chars = await context_chars(session, conv) + extra_chars
-    return int(chars / chars_per_token(conv))
+    total = await messages_repo.sum_content_chars(
+        session, conv.id, conv.summary_until_id
+    )
+    if conv.summary:
+        total += len(conv.summary)
+    return int((total + extra_chars) / chars_per_token(conv))
 
 
 def trigger_tokens(conv: Conversation) -> int:
@@ -59,16 +53,16 @@ def trigger_tokens(conv: Conversation) -> int:
     return int(budget * settings.context_trigger_ratio)
 
 
-async def acquire_lock(conv_id) -> bool:
+async def _acquire_lock(conv_id) -> bool:
     ok = await redis.set(f"{LOCK_PREFIX}{conv_id}", "1", nx=True, ex=LOCK_TTL)
     return bool(ok)
 
 
-async def release_lock(conv_id) -> None:
+async def _release_lock(conv_id) -> None:
     await redis.delete(f"{LOCK_PREFIX}{conv_id}")
 
 
-def chunk_items(items: list[Message], max_chars: int) -> list[list[Message]]:
+def _chunk_items(items: list[Message], max_chars: int) -> list[list[Message]]:
     chunks: list[list[Message]] = []
     current: list[Message] = []
     size = 0
@@ -85,7 +79,7 @@ def chunk_items(items: list[Message], max_chars: int) -> list[list[Message]]:
     return chunks
 
 
-def transcript(items: list[Message]) -> str:
+def _transcript(items: list[Message]) -> str:
     lines = []
     for m in items:
         role = "用户" if m.role == "user" else "助手"
@@ -93,7 +87,7 @@ def transcript(items: list[Message]) -> str:
     return "\n\n".join(lines)
 
 
-async def summarize(
+async def _summarize(
     model: str, old_summary: str | None, items: list[Message]
 ) -> tuple[str, int | None, int | None]:
     client = llm.client()
@@ -101,7 +95,7 @@ async def summarize(
     parts: list[str] = []
     if old_summary:
         parts.append("【旧摘要】\n" + old_summary)
-    parts.append("【新增对话】\n" + transcript(items))
+    parts.append("【新增对话】\n" + _transcript(items))
     resp = await client.chat.completions.create(
         model=model,
         messages=[
@@ -128,21 +122,15 @@ async def compress_conversation(
 ) -> dict:
     keep = keep_tokens or settings.keep_recent_tokens
     conv_id = str(conv.id)
-    if not await acquire_lock(conv.id):
-        raise HTTPException(409, "该会话正在压缩，请稍候")
+    if not await _acquire_lock(conv.id):
+        raise ServiceError("该会话正在压缩，请稍候", 409)
     started = time.monotonic()
     try:
-        await events.publish(
+        await event_bus.publish(
             user_id,
             {"type": "compression.started", "conversation_id": conv_id, "kind": kind},
         )
-        rows = (
-            await session.scalars(
-                select(Message)
-                .where(Message.conversation_id == conv.id)
-                .order_by(Message.id)
-            )
-        ).all()
+        rows = await messages_repo.list_all(session, conv.id)
         window = [
             m
             for m in rows
@@ -152,7 +140,7 @@ async def compress_conversation(
         total_chars = sum(len(m.content) for m in window)
         if total_chars < keep * cpt * 1.1 and not conv.summary:
             if allow_skip:
-                await events.publish(
+                await event_bus.publish(
                     user_id,
                     {
                         "type": "compression.finished",
@@ -161,11 +149,9 @@ async def compress_conversation(
                         "kind": kind,
                     },
                 )
-                logger.info(
-                    "compression skipped conv=%s reason=too_short", conv_id
-                )
+                logger.info("compression skipped conv=%s reason=too_short", conv_id)
                 return {"skipped": True}
-            raise HTTPException(400, "当前对话还很短，无需压缩")
+            raise ServiceError("当前对话还很短，无需压缩")
         keep_chars = keep * cpt
         cut_idx = len(window)
         acc = 0
@@ -177,7 +163,7 @@ async def compress_conversation(
         fold = window[:cut_idx]
         if not fold:
             if allow_skip:
-                await events.publish(
+                await event_bus.publish(
                     user_id,
                     {
                         "type": "compression.finished",
@@ -191,15 +177,15 @@ async def compress_conversation(
                     conv_id,
                 )
                 return {"skipped": True}
-            raise HTTPException(400, "没有可压缩的新增历史")
+            raise ServiceError("没有可压缩的新增历史")
         until_id = fold[-1].id
         chunk_cap = int(settings.compress_chunk_tokens * cpt)
-        chunks = chunk_items(fold, chunk_cap)
+        chunks = _chunk_items(fold, chunk_cap)
         summary = conv.summary
         tin: int | None = None
         tout: int | None = None
         for idx, chunk in enumerate(chunks):
-            await events.publish(
+            await event_bus.publish(
                 user_id,
                 {
                     "type": "compression.progress",
@@ -208,15 +194,18 @@ async def compress_conversation(
                     "total": len(chunks),
                 },
             )
-            summary, ci, co = await summarize(settings.compress_model, summary, chunk)
+            summary, ci, co = await _summarize(
+                settings.compress_model, summary, chunk
+            )
             if ci is not None:
                 tin = ci
             if co is not None:
                 tout = co
         if not summary:
-            raise HTTPException(502, "摘要生成失败，请稍后重试")
+            raise ServiceError("摘要生成失败，请稍后重试", 502)
 
-        session.add(
+        compressions_repo.add(
+            session,
             Compression(
                 conversation_id=conv.id,
                 kind=kind,
@@ -226,17 +215,13 @@ async def compress_conversation(
                 input_tokens=tin,
                 output_tokens=tout,
                 summary=summary,
-            )
+            ),
         )
-        conv.summary = summary
-        conv.summary_until_id = until_id
-        conv.context_tokens = 0
-        conv.last_context_chars = 0
-        conv.updated_at = func.now()
+        conversations_repo.apply_compression(conv, summary, until_id)
         await session.commit()
         await session.refresh(conv)
         est = int(len(summary) / cpt)
-        await events.publish(
+        await event_bus.publish(
             user_id,
             {
                 "type": "compression.finished",
@@ -246,7 +231,7 @@ async def compress_conversation(
                 "kind": kind,
             },
         )
-        await events.publish(
+        await event_bus.publish(
             user_id,
             {"type": "conversation.updated", "conversation": conv_dict(conv)},
         )
@@ -269,20 +254,20 @@ async def compress_conversation(
             "summary_tokens": est,
             "fold_count": len(fold),
         }
-    except HTTPException as e:
-        await events.publish(
+    except ServiceError as e:
+        await event_bus.publish(
             user_id,
             {
                 "type": "compression.failed",
                 "conversation_id": conv_id,
-                "message": e.detail,
+                "message": e.message,
             },
         )
         raise
     except Exception as e:
         logger.exception("compression failed conv=%s", conv_id)
         message = llm.describe_error(e)
-        await events.publish(
+        await event_bus.publish(
             user_id,
             {
                 "type": "compression.failed",
@@ -290,6 +275,6 @@ async def compress_conversation(
                 "message": message,
             },
         )
-        raise HTTPException(502, message)
+        raise ServiceError(message, 502)
     finally:
-        await release_lock(conv.id)
+        await _release_lock(conv.id)

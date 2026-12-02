@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from sqlalchemy import func, select  # noqa: E402
 
-from app.db import SessionLocal  # noqa: E402
+from app.core.db import SessionLocal  # noqa: E402
 from app.models import Conversation, Message, User  # noqa: E402
 
 SQLITE_PATH = ROOT / "data" / "chat.db"

@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from .redis_client import redis
+from ..core.redis import redis
 
 STREAM_PREFIX = "novels:events:"
 STREAM_MAXLEN = 500

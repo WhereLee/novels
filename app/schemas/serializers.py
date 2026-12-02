@@ -1,4 +1,4 @@
-from .models import Conversation, Message
+from ..models import Conversation, Message
 
 
 def make_title(content: str) -> str:

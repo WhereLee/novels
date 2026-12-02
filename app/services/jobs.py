@@ -8,11 +8,13 @@ import uuid
 import redis as redis_lib
 import redis.asyncio as aioredis
 
-from . import compression, metrics
-from .config import settings
-from .db import SessionLocal
-from .models import Conversation
-from .redis_client import redis
+from ..core.config import settings
+from ..core.db import SessionLocal
+from ..core.errors import ServiceError
+from ..core.metrics import COMPRESSION_DURATION, COMPRESSION_TOTAL
+from ..core.redis import redis
+from ..repositories import conversations as conversations_repo
+from . import compression
 
 logger = logging.getLogger("novels.jobs")
 
@@ -20,6 +22,8 @@ STREAM = "novels:jobs:compression"
 GROUP = "compression-workers"
 JOB_TTL = 3600
 WAIT_TIMEOUT = 900
+RECLAIM_IDLE_MS = 300_000
+RECLAIM_INTERVAL_S = 60
 
 consumer_redis = aioredis.from_url(
     settings.redis_url,
@@ -98,6 +102,22 @@ async def wait_for_job(job_id: str, timeout: int = WAIT_TIMEOUT) -> dict:
         await asyncio.sleep(0.5)
 
 
+async def enqueue_and_wait(session, conv, user_id: str, kind: str, keep_tokens=None) -> dict:
+    job_id, queued = await enqueue(str(conv.id), user_id, kind, keep_tokens)
+    if not queued:
+        logger.info("joined_compression_job conv=%s job=%s", conv.id, job_id)
+    data = await wait_for_job(job_id)
+    state = data.get("state")
+    if state == "failed":
+        raise ServiceError(
+            f"上下文压缩失败：{data.get('message', '未知错误')}", 502
+        )
+    if state == "timeout":
+        raise ServiceError("上下文压缩超时，请稍后重试", 504)
+    session.expire_all()
+    return data
+
+
 async def _set_state(job_id: str, state: str, **fields) -> None:
     mapping = {"state": state, "updated_at": int(time.time())}
     mapping.update({k: str(v) for k, v in fields.items()})
@@ -114,10 +134,10 @@ async def _process(entry_id: str, raw: str) -> None:
     await _set_state(job_id, "running")
     try:
         async with SessionLocal() as s:
-            conv = await s.get(Conversation, uuid.UUID(conv_id))
+            conv = await conversations_repo.get_by_id(s, uuid.UUID(conv_id))
             if conv is None:
                 await _set_state(job_id, "failed", message="会话不存在")
-                metrics.COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
+                COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
                 return
             result = await compression.compress_conversation(
                 s,
@@ -131,21 +151,17 @@ async def _process(entry_id: str, raw: str) -> None:
         await _set_state(
             job_id, status, result=json.dumps(result, ensure_ascii=False)
         )
-        metrics.COMPRESSION_TOTAL.labels(kind=kind, status=status).inc()
-        metrics.COMPRESSION_DURATION.labels(kind=kind).observe(
+        COMPRESSION_TOTAL.labels(kind=kind, status=status).inc()
+        COMPRESSION_DURATION.labels(kind=kind).observe(
             time.monotonic() - started
         )
     except Exception as e:
-        message = str(getattr(e, "detail", e))
+        message = str(getattr(e, "message", None) or getattr(e, "detail", e))
         logger.exception("job failed id=%s conv=%s", job_id, conv_id)
         await _set_state(job_id, "failed", message=message)
-        metrics.COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
+        COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
     finally:
         await redis.delete(f"novels:convjob:{conv_id}")
-
-
-RECLAIM_IDLE_MS = 300_000
-RECLAIM_INTERVAL_S = 60
 
 
 async def _reclaim_stale(name: str) -> None:
@@ -208,7 +224,10 @@ async def consumer_loop(stop_event: asyncio.Event) -> None:
                     await consumer_redis.xdel(STREAM, entry_id)
         except asyncio.CancelledError:
             break
-        except (redis_lib.exceptions.TimeoutError, redis_lib.exceptions.ConnectionError):
+        except (
+            redis_lib.exceptions.TimeoutError,
+            redis_lib.exceptions.ConnectionError,
+        ):
             logger.warning("consumer redis idle/connection issue, retrying")
             await asyncio.sleep(0.5)
         except Exception:
