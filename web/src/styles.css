@@ -1234,6 +1234,83 @@ a:focus-visible {
   overflow-y: auto;
 }
 
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(34, 30, 25, 0.32);
+}
+
+.confirm-panel {
+  width: 100%;
+  max-width: 420px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 22px 22px 18px;
+}
+
+.confirm-title {
+  margin: 0 0 10px;
+  font-family: var(--serif);
+  font-size: 19px;
+  font-weight: 550;
+}
+
+.confirm-desc {
+  margin: 0 0 20px;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.confirm-cancel {
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  padding: 8px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.confirm-cancel:hover {
+  background: var(--paper-2);
+}
+
+.confirm-ok {
+  border: none;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 8px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.confirm-ok:hover {
+  background: var(--accent);
+}
+
+.confirm-ok.danger {
+  background: var(--accent);
+}
+
+.confirm-ok.danger:hover {
+  background: #8f2f22;
+}
+
 /* ---------- responsive ---------- */
 
 .backdrop {

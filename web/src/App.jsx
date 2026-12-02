@@ -12,6 +12,7 @@ import Composer from "./components/Composer.jsx";
 import AuthScreen from "./components/AuthScreen.jsx";
 import Markdown from "./components/Markdown.jsx";
 import MessageRow from "./components/MessageRow.jsx";
+import ConfirmDialog from "./components/ConfirmDialog.jsx";
 import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
 
@@ -52,6 +53,7 @@ export default function App() {
   const [compInfo, setCompInfo] = useState({ summary: null, untilId: null });
   const [compression, setCompression] = useState(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
@@ -300,14 +302,20 @@ export default function App() {
     setSidebarOpen(false);
   };
 
-  const deleteConversation = async (id) => {
-    if (!window.confirm("删除这个会话？此操作不可恢复。")) return;
+  const deleteConversation = (id) => {
+    const conv = conversations.find((c) => c.id === id);
+    if (!conv) return;
+    setConfirmDialog({ type: "delete", id });
+  };
+
+  const performDelete = async (id) => {
     try {
       await api.deleteConversation(id);
       setConversations((prev) => prev.filter((c) => c.id !== id));
-      if (id === activeId) newChat();
+      if (id === activeIdRef.current) newChat();
     } catch (e) {
-      setError(e.message);
+      if (e.status === 401) setUser(null);
+      else setError(e.message);
     }
   };
 
@@ -439,14 +447,13 @@ export default function App() {
     }
   };
 
-  const compressNow = async () => {
+  const compressNow = () => {
     if (!activeId || busy) return;
-    if (
-      !window.confirm(
-        "将把较早的消息压缩为摘要，并保留最近一段原文。原始消息仍保存在数据库中。继续？"
-      )
-    )
-      return;
+    setConfirmDialog({ type: "compress" });
+  };
+
+  const performCompress = async () => {
+    if (!activeId) return;
     try {
       await api.compressConversation(activeId);
     } catch (e) {
@@ -636,6 +643,27 @@ export default function App() {
           />
         </div>
       </main>
+
+      <ConfirmDialog
+        open={!!confirmDialog}
+        title={
+          confirmDialog?.type === "delete" ? "删除这个会话？" : "压缩上下文"
+        }
+        description={
+          confirmDialog?.type === "delete"
+            ? "删除后该会话与消息将不可恢复。"
+            : "将把较早的消息压缩为摘要，并保留最近一段原文。原始消息仍保存在数据库中。"
+        }
+        confirmLabel={confirmDialog?.type === "delete" ? "删除" : "开始压缩"}
+        danger={confirmDialog?.type === "delete"}
+        onCancel={() => setConfirmDialog(null)}
+        onConfirm={() => {
+          const dialog = confirmDialog;
+          setConfirmDialog(null);
+          if (dialog?.type === "delete") performDelete(dialog.id);
+          else if (dialog?.type === "compress") performCompress();
+        }}
+      />
 
       {summaryOpen && compInfo.summary ? (
         <div className="summary-overlay" onClick={() => setSummaryOpen(false)}>
