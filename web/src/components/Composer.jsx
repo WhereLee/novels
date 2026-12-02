@@ -23,8 +23,13 @@ export default function Composer({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 220) + "px";
+    const apply = () => {
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, 220) + "px";
+    };
+    apply();
+    requestAnimationFrame(apply);
+    if (document.fonts?.ready) document.fonts.ready.then(apply);
   }, [value]);
 
   const submit = () => {

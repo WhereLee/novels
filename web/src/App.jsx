@@ -151,10 +151,12 @@ export default function App() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    const localId = `local-${Date.now()}`;
+    let metaReceived = false;
     setMessages((prev) => [
       ...prev,
       {
-        id: `local-${Date.now()}`,
+        id: localId,
         role: "user",
         content,
         created_at: Math.floor(Date.now() / 1000),
@@ -169,6 +171,7 @@ export default function App() {
         signal: controller.signal,
         onEvent: (ev) => {
           if (ev.type === "meta") {
+            metaReceived = true;
             convRef.current = ev.conversation.id;
             activeIdRef.current = ev.conversation.id;
             setActiveId(ev.conversation.id);
@@ -186,6 +189,10 @@ export default function App() {
       });
     } catch (e) {
       if (e.name !== "AbortError") setError(e.message);
+      if (!metaReceived) {
+        setMessages((prev) => prev.filter((m) => m.id !== localId));
+        setInput((v) => v || content);
+      }
     } finally {
       abortRef.current = null;
       setBusy(false);
