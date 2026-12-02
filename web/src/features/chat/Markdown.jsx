@@ -2,7 +2,7 @@ import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { Copy, Check } from "./Icons.jsx";
+import { Copy, Check } from "../../shared/Icons.jsx";
 
 function extractText(node) {
   if (node == null) return "";

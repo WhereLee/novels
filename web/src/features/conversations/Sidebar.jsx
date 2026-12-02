@@ -1,4 +1,4 @@
-import { Plus, Trash } from "./Icons.jsx";
+import { Plus, Trash } from "../../shared/Icons.jsx";
 
 export default function Sidebar({
   conversations,

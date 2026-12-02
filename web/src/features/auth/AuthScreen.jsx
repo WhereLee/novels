@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../api.js";
+import { api } from "../../lib/api.js";
 
 export default function AuthScreen({ onAuthed }) {
   const [mode, setMode] = useState("login");

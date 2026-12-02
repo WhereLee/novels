@@ -6,16 +6,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { api, streamChat } from "./api.js";
-import Sidebar from "./components/Sidebar.jsx";
-import Composer from "./components/Composer.jsx";
-import AuthScreen from "./components/AuthScreen.jsx";
-import Markdown from "./components/Markdown.jsx";
-import MessageRow from "./components/MessageRow.jsx";
-import ConfirmDialog from "./components/ConfirmDialog.jsx";
-import ContextMeter from "./components/ContextMeter.jsx";
-import ThinkingBlock from "./components/ThinkingBlock.jsx";
-import { Menu } from "./components/Icons.jsx";
+import { api, streamChat } from "../lib/api.js";
+import Sidebar from "../features/conversations/Sidebar.jsx";
+import Composer from "../features/chat/Composer.jsx";
+import AuthScreen from "../features/auth/AuthScreen.jsx";
+import Markdown from "../features/chat/Markdown.jsx";
+import MessageRow from "../features/chat/MessageRow.jsx";
+import ConfirmDialog from "../shared/ConfirmDialog.jsx";
+import ContextMeter from "../features/context/ContextMeter.jsx";
+import ThinkingBlock from "../features/chat/ThinkingBlock.jsx";
+import { Menu } from "../shared/Icons.jsx";
 
 const STARTERS = [
   "总结一下下面这段内容的关键点",

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Chevron } from "./Icons.jsx";
+import { Chevron } from "../../shared/Icons.jsx";
 
 function fmtDur(secs) {
   if (secs == null) return null;

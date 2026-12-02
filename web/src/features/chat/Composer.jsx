@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { ArrowUp, Stop } from "./Icons.jsx";
+import { ArrowUp, Stop } from "../../shared/Icons.jsx";
 
 function modelLabel(id) {
   if (/pro/i.test(id)) return "Pro";
