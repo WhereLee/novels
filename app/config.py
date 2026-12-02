@@ -15,6 +15,13 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, ""))
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = os.getenv("MIMO_API_KEY", "").strip()
@@ -23,10 +30,18 @@ class Settings:
     ).strip()
     model_default: str = os.getenv("MIMO_MODEL_DEFAULT", "mimo-v2.6-pro").strip()
     model_alt: str = os.getenv("MIMO_MODEL_ALT", "mimo-v2.6-flash").strip()
+    compress_model: str = os.getenv(
+        "COMPRESS_MODEL", os.getenv("MIMO_MODEL_ALT", "mimo-v2.6-flash")
+    ).strip()
     database_url: str = os.getenv("DATABASE_URL", "").strip()
     redis_url: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0").strip()
     session_ttl: int = _int("SESSION_TTL_SECONDS", 604800)
     app_origin: str = os.getenv("APP_ORIGIN", "http://127.0.0.1:8000").strip()
+    context_budget: int = _int("CONTEXT_BUDGET_TOKENS", 650000)
+    context_trigger_ratio: float = _float("CONTEXT_TRIGGER_RATIO", 0.8)
+    keep_recent_tokens: int = _int("KEEP_RECENT_TOKENS", 120000)
+    summary_max_tokens: int = _int("SUMMARY_MAX_TOKENS", 6000)
+    compress_chunk_tokens: int = _int("COMPRESS_CHUNK_TOKENS", 150000)
 
 
 settings = Settings()

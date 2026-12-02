@@ -53,3 +53,13 @@ def describe_error(e: Exception) -> str:
     if isinstance(e, APIStatusError):
         return f"MiMo 返回错误 {e.status_code}: {str(e.message)[:300]}"
     return f"未知错误: {type(e).__name__}: {e}"
+
+
+def is_context_overflow(e: Exception) -> bool:
+    if not isinstance(e, APIStatusError) or e.status_code != 400:
+        return False
+    msg = (str(getattr(e, "message", "")) or str(e)).lower()
+    return any(
+        k in msg
+        for k in ("context", "length", "maximum", "too many tokens", "token limit")
+    )

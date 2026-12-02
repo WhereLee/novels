@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -13,7 +14,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import events, llm
+from . import compression, events, llm
 from .auth import (
     SESSION_COOKIE,
     create_session,
@@ -25,14 +26,20 @@ from .auth import (
 )
 from .config import ROOT, settings
 from .db import SessionLocal, engine, get_session
+from .logging_setup import request_id_var, setup_logging
 from .models import Conversation, Message, User
 from .redis_client import redis
 from .schemas import (
     ChatRequest,
+    CompressRequest,
     ConversationPatch,
     LoginRequest,
     RegisterRequest,
 )
+from .serializers import conv_dict, make_title, msg_dict
+
+setup_logging()
+logger = logging.getLogger("novels.api")
 
 WEB_DIST = ROOT / "web" / "dist"
 USERNAME_RE = re.compile(r"[\w\-]{2,32}")
@@ -43,12 +50,44 @@ async def lifespan(_: FastAPI):
     async with SessionLocal() as s:
         await s.execute(text("SELECT 1"))
     await redis.ping()
+    logger.info("startup complete")
     yield
     await redis.aclose()
     await engine.dispose()
+    logger.info("shutdown complete")
 
 
 app = FastAPI(title="novels", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def observability(request: Request, call_next):
+    rid = uuid.uuid4().hex[:12]
+    token = request_id_var.set(rid)
+    start = time.monotonic()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception("api_error %s %s", request.method, request.url.path)
+        request_id_var.reset(token)
+        raise
+    duration = int((time.monotonic() - start) * 1000)
+    path = request.url.path
+    if not path.startswith("/assets"):
+        level = logging.WARNING if response.status_code >= 400 else logging.INFO
+        logger.log(
+            level,
+            "api %s %s -> %d (%dms)",
+            request.method,
+            path,
+            response.status_code,
+            duration,
+        )
+    response.headers["X-Request-ID"] = rid
+    if path.startswith("/assets") and response.status_code == 200:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    request_id_var.reset(token)
+    return response
 
 
 @app.middleware("http")
@@ -63,34 +102,6 @@ async def same_origin_guard(request: Request, call_next):
 
 def sse(data: dict) -> str:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
-def make_title(content: str) -> str:
-    t = " ".join(content.strip().split())
-    return t[:20] + ("…" if len(t) > 20 else "")
-
-
-def conv_dict(c: Conversation) -> dict:
-    return {
-        "id": str(c.id),
-        "title": c.title,
-        "model": c.model,
-        "created_at": c.created_at.isoformat() if c.created_at else None,
-        "updated_at": c.updated_at.isoformat() if c.updated_at else None,
-    }
-
-
-def msg_dict(m: Message) -> dict:
-    return {
-        "id": m.id,
-        "role": m.role,
-        "content": m.content,
-        "reasoning": m.reasoning,
-        "reasoning_ms": m.reasoning_ms,
-        "tokens_in": m.tokens_in,
-        "tokens_out": m.tokens_out,
-        "created_at": m.created_at.isoformat() if m.created_at else None,
-    }
 
 
 def client_ip(request: Request) -> str:
@@ -147,6 +158,7 @@ async def register(
         await session.rollback()
         raise HTTPException(409, "用户名已被占用")
     await session.refresh(user)
+    logger.info("register user=%s ip=%s", user.username, client_ip(request))
     token = await create_session(user.id)
     response = JSONResponse(
         {"user": {"id": str(user.id), "username": user.username}}
@@ -169,7 +181,9 @@ async def login(
         select(User).where(func.lower(User.username) == username.lower())
     )
     if user is None or not verify_password(user.password_hash, req.password):
+        logger.warning("login_failed user=%s ip=%s", username, ip)
         raise HTTPException(401, "用户名或密码错误")
+    logger.info("login user=%s ip=%s", user.username, ip)
     token = await create_session(user.id)
     response = JSONResponse(
         {"user": {"id": str(user.id), "username": user.username}}
@@ -193,7 +207,28 @@ async def me(user: User = Depends(current_user)):
     return {"user": {"id": str(user.id), "username": user.username}}
 
 
-# ---------- models ----------
+# ---------- health / models ----------
+
+
+@app.get("/api/health")
+async def health():
+    db_ok = True
+    redis_ok = True
+    try:
+        async with SessionLocal() as s:
+            await s.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+    try:
+        await redis.ping()
+    except Exception:
+        redis_ok = False
+    return {
+        "ok": db_ok and redis_ok,
+        "db": db_ok,
+        "redis": redis_ok,
+        "has_key": bool(settings.api_key),
+    }
 
 
 @app.get("/api/models")
@@ -208,8 +243,24 @@ async def models(user: User = Depends(current_user)):
                 if settings.model_default in present
                 else present[0]
             )
-            return {"models": present, "default": default, "source": "upstream"}
-    return {"models": configured, "default": configured[0], "source": "fallback"}
+            return {
+                "models": present,
+                "default": default,
+                "source": "upstream",
+                "context_budget": settings.context_budget,
+                "context_trigger": int(
+                    settings.context_budget * settings.context_trigger_ratio
+                ),
+            }
+    return {
+        "models": configured,
+        "default": configured[0],
+        "source": "fallback",
+        "context_budget": settings.context_budget,
+        "context_trigger": int(
+            settings.context_budget * settings.context_trigger_ratio
+        ),
+    }
 
 
 # ---------- conversations ----------
@@ -242,11 +293,17 @@ async def patch_conversation(
         conv.title = body.title
     if body.model is not None:
         conv.model = body.model
+    if body.auto_compress is not None:
+        conv.auto_compress = body.auto_compress
+    if body.context_limit is not None:
+        conv.context_limit = body.context_limit
     conv.updated_at = func.now()
     await session.commit()
     await session.refresh(conv)
     payload = conv_dict(conv)
-    await events.publish(str(user.id), {"type": "conversation.updated", "conversation": payload})
+    await events.publish(
+        str(user.id), {"type": "conversation.updated", "conversation": payload}
+    )
     return {"conversation": payload}
 
 
@@ -289,9 +346,25 @@ async def messages(
     tin, tout, count = totals.one()
     return {
         "conversation": conv_dict(conv),
+        "summary": conv.summary,
+        "summary_until_id": conv.summary_until_id,
         "messages": [msg_dict(m) for m in rows],
         "totals": {"tokens_in": tin, "tokens_out": tout, "message_count": count},
     }
+
+
+@app.post("/api/conversations/{cid}/compress")
+async def compress_conversation(
+    cid: str,
+    body: CompressRequest,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    conv = await owned_conversation(session, user, cid)
+    result = await compression.compress_conversation(
+        session, conv, str(user.id), "manual", body.keep_tokens
+    )
+    return {"ok": True, **result}
 
 
 # ---------- events ----------
@@ -327,7 +400,6 @@ async def event_stream(request: Request, user: User = Depends(current_user)):
 @app.post("/api/chat")
 async def chat(
     req: ChatRequest,
-    request: Request,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ):
@@ -343,11 +415,28 @@ async def chat(
         conv = await owned_conversation(session, user, req.conversation_id)
     model = req.model or (conv.model if conv else settings.model_default)
 
+    if conv is not None and conv.auto_compress:
+        est = await compression.estimate_context_tokens(
+            session, conv, extra_chars=len(content)
+        )
+        if est >= compression.trigger_tokens(conv):
+            logger.info(
+                "auto_compress_triggered conv=%s est=%d trigger=%d",
+                conv.id,
+                est,
+                compression.trigger_tokens(conv),
+            )
+            result = await compression.compress_conversation(
+                session, conv, str(user.id), "auto", allow_skip=True
+            )
+            if result.get("skipped"):
+                logger.info(
+                    "auto_compress_skipped conv=%s (no foldable history)", conv.id
+                )
+
     created = False
     if conv is None:
-        conv = Conversation(
-            user_id=user.id, title=make_title(content), model=model
-        )
+        conv = Conversation(user_id=user.id, title=make_title(content), model=model)
         session.add(conv)
         await session.commit()
         await session.refresh(conv)
@@ -372,23 +461,36 @@ async def chat(
             {"type": "conversation.created", "conversation": conv_dict(conv)},
         )
 
-    history_rows = (
-        await session.scalars(
-            select(Message)
-            .where(Message.conversation_id == conv.id)
-            .order_by(Message.id)
-        )
-    ).all()
-    history = [
-        {"role": m.role, "content": m.content}
-        for m in history_rows
-        if m.role in ("user", "assistant")
-    ]
-
     conv_payload = conv_dict(conv)
     user_msg_id = user_msg.id
     conv_id = conv.id
     user_id = str(user.id)
+
+    async def build_history() -> list[dict]:
+        async with SessionLocal() as s:
+            c = await s.get(Conversation, conv_id)
+            stmt = select(Message).where(Message.conversation_id == conv_id)
+            if c is not None and c.summary_until_id:
+                stmt = stmt.where(Message.id > c.summary_until_id)
+            rows = (await s.scalars(stmt.order_by(Message.id))).all()
+            hist: list[dict] = []
+            if c is not None and c.summary:
+                hist.append(
+                    {
+                        "role": "system",
+                        "content": "以下为此前对话的压缩摘要，请作为背景继续对话：\n\n"
+                        + c.summary,
+                    }
+                )
+            hist += [
+                {"role": m.role, "content": m.content}
+                for m in rows
+                if m.role in ("user", "assistant")
+            ]
+            return hist
+
+    history = await build_history()
+    sent_chars = [sum(len(h["content"]) for h in history)]
 
     async def persist_assistant(
         text_content: str,
@@ -411,11 +513,25 @@ async def chat(
             conv_row = await s.get(Conversation, conv_id)
             if conv_row is not None:
                 conv_row.updated_at = func.now()
+                if tokens_in or tokens_out:
+                    conv_row.context_tokens = (tokens_in or 0) + (tokens_out or 0)
+                    conv_row.last_context_chars = sent_chars[0] + len(text_content)
             await s.commit()
             await s.refresh(m)
             return m.id
 
     async def event_stream():
+        started = time.monotonic()
+        first_token_ms: int | None = None
+        chunks_count = 0
+        status = "done"
+        logger.info(
+            "chat.start conv=%s model=%s user=%s est_tokens=%d",
+            conv_id,
+            model,
+            user_id,
+            int(sent_chars[0] / 1.4),
+        )
         yield sse(
             {
                 "type": "meta",
@@ -429,8 +545,30 @@ async def chat(
         tokens_out: int | None = None
         t_reasoning: float | None = None
         t_content: float | None = None
+        current_history = history
         try:
-            stream = await llm.stream_chat(model, history)
+            attempts = 0
+            while True:
+                try:
+                    stream = await llm.stream_chat(model, current_history)
+                    break
+                except Exception as e:
+                    if llm.is_context_overflow(e) and attempts == 0:
+                        attempts += 1
+                        logger.warning(
+                            "context_overflow conv=%s, forcing compression", conv_id
+                        )
+                        fresh = await session.get(Conversation, conv_id)
+                        if fresh is not None:
+                            await compression.compress_conversation(
+                                session, fresh, user_id, "auto", allow_skip=True
+                            )
+                        current_history = await build_history()
+                        sent_chars[0] = sum(
+                            len(h["content"]) for h in current_history
+                        )
+                        continue
+                    raise
             async with stream:
                 async for chunk in stream:
                     if chunk.choices:
@@ -439,19 +577,30 @@ async def chat(
                         if rc:
                             if t_reasoning is None:
                                 t_reasoning = time.monotonic()
+                                if first_token_ms is None:
+                                    first_token_ms = int(
+                                        (t_reasoning - started) * 1000
+                                    )
                             reasoning_parts.append(rc)
+                            chunks_count += 1
                             yield sse({"type": "reasoning", "text": rc})
                         piece = getattr(delta, "content", None)
                         if piece:
                             if t_content is None:
                                 t_content = time.monotonic()
+                                if first_token_ms is None:
+                                    first_token_ms = int(
+                                        (t_content - started) * 1000
+                                    )
                             content_parts.append(piece)
+                            chunks_count += 1
                             yield sse({"type": "delta", "text": piece})
                     usage = getattr(chunk, "usage", None)
                     if usage:
                         tokens_in = usage.prompt_tokens
                         tokens_out = usage.completion_tokens
         except asyncio.CancelledError:
+            status = "cancelled"
             await _persist_quietly(
                 persist_assistant,
                 content_parts,
@@ -463,6 +612,8 @@ async def chat(
             )
             raise
         except Exception as e:
+            status = "error"
+            logger.warning("chat.error conv=%s: %s", conv_id, llm.describe_error(e))
             await _persist_quietly(
                 persist_assistant,
                 content_parts,
@@ -474,6 +625,18 @@ async def chat(
             )
             yield sse({"type": "error", "message": llm.describe_error(e)})
             return
+        finally:
+            logger.info(
+                "chat.done conv=%s status=%s duration_ms=%d first_token_ms=%s "
+                "chunks=%d in=%s out=%s",
+                conv_id,
+                status,
+                int((time.monotonic() - started) * 1000),
+                first_token_ms,
+                chunks_count,
+                tokens_in,
+                tokens_out,
+            )
 
         text_out = "".join(content_parts)
         reasoning_out = "".join(reasoning_parts)
@@ -532,7 +695,7 @@ async def _persist_quietly(
             tokens_out,
         )
     except Exception:
-        pass
+        logger.exception("failed to persist partial assistant message")
 
 
 # ---------- static ----------

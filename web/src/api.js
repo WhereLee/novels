@@ -38,6 +38,12 @@ export const api = {
       body: JSON.stringify(patch),
     }),
   getMessages: (id) => jsonFetch(`/api/conversations/${id}/messages`),
+  compressConversation: (id, keepTokens) =>
+    jsonFetch(`/api/conversations/${id}/compress`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keep_tokens: keepTokens ?? null }),
+    }),
   models: () => jsonFetch("/api/models"),
 };
 

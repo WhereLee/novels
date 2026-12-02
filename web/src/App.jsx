@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, streamChat } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import Composer from "./components/Composer.jsx";
@@ -31,6 +31,13 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [budget, setBudget] = useState({
+    context_budget: 650000,
+    context_trigger: 520000,
+  });
+  const [compInfo, setCompInfo] = useState({ summary: null, untilId: null });
+  const [compression, setCompression] = useState(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
 
   const abortRef = useRef(null);
   const convRef = useRef(null);
@@ -39,12 +46,19 @@ export default function App() {
   const streamReasoningRef = useRef("");
   const reasoningStartRef = useRef(null);
   const phaseRef = useRef(null);
+  const streamTimerRef = useRef(null);
+  const streamReasonTimerRef = useRef(null);
   const threadRef = useRef(null);
   const pinnedRef = useRef(true);
 
   const activeConv = conversations.find((c) => c.id === activeId) || null;
   const currentModel = model || activeConv?.model || models[0] || null;
   const isEmpty = !activeId && messages.length === 0 && !busy;
+  const archived = compInfo.untilId
+    ? messages.filter((m) => m.id <= compInfo.untilId)
+    : [];
+  const lastArchivedId = archived.length ? archived[archived.length - 1].id : null;
+  const archivedCount = archived.length;
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -61,6 +75,7 @@ export default function App() {
     const data = await api.getMessages(id);
     setMessages(data.messages);
     setTotals(data.totals);
+    setCompInfo({ summary: data.summary, untilId: data.summary_until_id });
     setConversations((prev) => {
       const rest = prev.filter((c) => c.id !== id);
       return [data.conversation, ...rest];
@@ -74,6 +89,8 @@ export default function App() {
       setActiveId(null);
       setMessages([]);
       setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
+      setCompInfo({ summary: null, untilId: null });
+      setCompression(null);
       setError("该会话已不存在，可能已在别处删除");
     }
   }, []);
@@ -90,9 +107,20 @@ export default function App() {
         });
       } else if (ev.type === "conversation.deleted") {
         handleStaleConversation(ev.id);
+      } else if (ev.type === "compression.started") {
+        setCompression({ phase: "started", chunk: 0, total: 0 });
+      } else if (ev.type === "compression.progress") {
+        setCompression({ phase: "progress", chunk: ev.chunk, total: ev.total });
+      } else if (ev.type === "compression.finished") {
+        setCompression({ phase: "finished" });
+        const id = activeIdRef.current;
+        if (id === ev.conversation_id) refreshMessages(id);
+        refreshConversations();
+      } else if (ev.type === "compression.failed") {
+        setCompression({ phase: "failed", message: ev.message });
       }
     },
-    [handleStaleConversation]
+    [handleStaleConversation, refreshMessages, refreshConversations]
   );
 
   useEffect(() => {
@@ -107,7 +135,6 @@ export default function App() {
       }
     })();
   }, []);
-
   useEffect(() => {
     if (!user) return;
     let cancelled = false;
@@ -117,6 +144,12 @@ export default function App() {
         if (cancelled) return;
         setModels(m.models);
         setModel((prev) => prev || m.default);
+        if (m.context_budget) {
+          setBudget({
+            context_budget: m.context_budget,
+            context_trigger: m.context_trigger || m.context_budget,
+          });
+        }
       } catch (e) {
         if (e.status === 401) setUser(null);
         else setError(e.message);
@@ -157,6 +190,17 @@ export default function App() {
     el.scrollTop = el.scrollHeight;
   }, [messages, streaming, streamReasoning, busy, activeId]);
 
+  useEffect(() => {
+    if (!compression) return;
+    if (compression.phase === "finished" || compression.phase === "failed") {
+      const t = setTimeout(
+        () => setCompression(null),
+        compression.phase === "failed" ? 6000 : 2500
+      );
+      return () => clearTimeout(t);
+    }
+  }, [compression]);
+
   const onThreadScroll = () => {
     const el = threadRef.current;
     if (!el) return;
@@ -169,8 +213,12 @@ export default function App() {
     activeIdRef.current = id;
     setActiveId(id);
     setStreaming("");
+    setStreamReasoning("");
+    setPhase(null);
     setError(null);
     setMessages([]);
+    setCompInfo({ summary: null, untilId: null });
+    setSummaryOpen(false);
     setSidebarOpen(false);
     const conv = conversations.find((c) => c.id === id);
     if (conv) setModel(conv.model);
@@ -191,6 +239,10 @@ export default function App() {
     setMessages([]);
     setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
     setStreaming("");
+    setStreamReasoning("");
+    setPhase(null);
+    setCompInfo({ summary: null, untilId: null });
+    setSummaryOpen(false);
     setError(null);
     setSidebarOpen(false);
   };
@@ -276,14 +328,24 @@ export default function App() {
               setPhase("reasoning");
             }
             streamReasoningRef.current += ev.text;
-            setStreamReasoning(streamReasoningRef.current);
+            if (!streamReasonTimerRef.current) {
+              streamReasonTimerRef.current = setTimeout(() => {
+                streamReasonTimerRef.current = null;
+                setStreamReasoning(streamReasoningRef.current);
+              }, 80);
+            }
           } else if (ev.type === "delta") {
             if (phaseRef.current !== "content") {
               phaseRef.current = "content";
               setPhase("content");
             }
             streamTextRef.current += ev.text;
-            setStreaming(streamTextRef.current);
+            if (!streamTimerRef.current) {
+              streamTimerRef.current = setTimeout(() => {
+                streamTimerRef.current = null;
+                setStreaming(streamTextRef.current);
+              }, 80);
+            }
           } else if (ev.type === "error") {
             setError(ev.message);
           }
@@ -299,6 +361,14 @@ export default function App() {
       if (e.status === 404 && startingId) handleStaleConversation(startingId);
     } finally {
       abortRef.current = null;
+      if (streamTimerRef.current) {
+        clearTimeout(streamTimerRef.current);
+        streamTimerRef.current = null;
+      }
+      if (streamReasonTimerRef.current) {
+        clearTimeout(streamReasonTimerRef.current);
+        streamReasonTimerRef.current = null;
+      }
       setBusy(false);
       setStreaming("");
       setStreamReasoning("");
@@ -313,6 +383,24 @@ export default function App() {
         }
       }
       await refreshConversations();
+    }
+  };
+
+  const compressNow = async () => {
+    if (!activeId || busy) return;
+    if (
+      !window.confirm(
+        "将把较早的消息压缩为摘要，并保留最近一段原文。原始消息仍保存在数据库中。继续？"
+      )
+    )
+      return;
+    try {
+      await api.compressConversation(activeId);
+      await refreshMessages(activeId);
+      await refreshConversations();
+    } catch (e) {
+      if (e.status === 401) setUser(null);
+      else setError(e.message);
     }
   };
 
@@ -381,6 +469,29 @@ export default function App() {
               </span>
             )}
           </div>
+          {activeConv && (
+            <div className="topbar-actions">
+              <span className="ctx-meter" title="最近一次请求的上下文大小 / 预算">
+                {activeConv.context_tokens
+                  ? `≈ ${fmt(activeConv.context_tokens)} / ${fmt(
+                      activeConv.context_limit || budget.context_budget
+                    )}`
+                  : `— / ${fmt(
+                      activeConv.context_limit || budget.context_budget
+                    )}`}
+              </span>
+              <button
+                className="compress-btn"
+                onClick={compressNow}
+                disabled={
+                  busy || (compression && compression.phase !== "failed")
+                }
+                title="将较早消息压缩为摘要，保留最近一段原文"
+              >
+                压缩上下文
+              </button>
+            </div>
+          )}
         </header>
 
         <div className="thread" ref={threadRef} onScroll={onThreadScroll}>
@@ -414,27 +525,37 @@ export default function App() {
             )}
 
             {messages.map((m) => (
-              <article key={m.id} className={`msg ${m.role}`}>
-                {m.role === "assistant" ? (
-                  <>
-                    <div className="msg-role">MiMo</div>
-                    {m.reasoning ? (
-                      <ThinkingBlock
-                        text={m.reasoning}
-                        reasoningMs={m.reasoning_ms}
-                      />
-                    ) : null}
-                    <Markdown>{m.content}</Markdown>
-                    {m.tokens_out != null && (
-                      <div className="msg-tokens">
-                        ↑ {fmt(m.tokens_in)} 上下文 · ↓ {fmt(m.tokens_out)} 输出
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="user-bubble">{m.content}</div>
+              <Fragment key={m.id}>
+                <article className={`msg ${m.role}`}>
+                  {m.role === "assistant" ? (
+                    <>
+                      <div className="msg-role">MiMo</div>
+                      {m.reasoning ? (
+                        <ThinkingBlock
+                          text={m.reasoning}
+                          reasoningMs={m.reasoning_ms}
+                        />
+                      ) : null}
+                      <Markdown>{m.content}</Markdown>
+                      {m.tokens_out != null && (
+                        <div className="msg-tokens">
+                          ↑ {fmt(m.tokens_in)} 上下文 · ↓ {fmt(m.tokens_out)}{" "}
+                          输出
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="user-bubble">{m.content}</div>
+                  )}
+                </article>
+                {m.id === lastArchivedId && (
+                  <div className="archive-divider">
+                    <button onClick={() => setSummaryOpen(true)}>
+                      以上 {archivedCount} 条已压缩为摘要 · 点击查看
+                    </button>
+                  </div>
                 )}
-              </article>
+              </Fragment>
             ))}
 
             {busy && (
@@ -455,6 +576,16 @@ export default function App() {
         </div>
 
         <div className="dock">
+          {compression && (
+            <div className={`compress-status ${compression.phase}`}>
+              {compression.phase === "started" && "正在压缩上下文…"}
+              {compression.phase === "progress" &&
+                `正在压缩上下文 · 第 ${compression.chunk}/${compression.total} 段`}
+              {compression.phase === "finished" && "上下文压缩完成"}
+              {compression.phase === "failed" &&
+                `压缩失败：${compression.message || "请稍后重试"}`}
+            </div>
+          )}
           <Composer
             value={input}
             onChange={setInput}
@@ -468,6 +599,20 @@ export default function App() {
           />
         </div>
       </main>
+
+      {summaryOpen && compInfo.summary ? (
+        <div className="summary-overlay" onClick={() => setSummaryOpen(false)}>
+          <div className="summary-panel" onClick={(e) => e.stopPropagation()}>
+            <div className="summary-head">
+              <span>压缩摘要</span>
+              <button onClick={() => setSummaryOpen(false)}>关闭</button>
+            </div>
+            <div className="summary-body">
+              <Markdown>{compInfo.summary}</Markdown>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
