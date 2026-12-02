@@ -30,7 +30,7 @@ export default function AuthScreen({ onAuthed }) {
         <div className="wordmark auth-wordmark">
           novels<span className="dot">.</span>
         </div>
-        <p className="auth-tag">小说与草稿，从这里开始。</p>
+        <p className="auth-tag">你的通用对话工作台。</p>
 
         <div className="auth-tabs" role="tablist">
           <button

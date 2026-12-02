@@ -8,9 +8,9 @@ import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
 
 const STARTERS = [
-  "写一个雨夜开场的悬疑短篇开头",
-  "把这段文字改得更克制，保留信息量",
-  "列一个三幕剧的故事结构大纲",
+  "总结一下下面这段内容的关键点",
+  "把这段文字改得更清晰、更简洁",
+  "给我一个可执行的方案大纲",
 ];
 
 const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
@@ -388,7 +388,9 @@ export default function App() {
             {isEmpty && (
               <div className="empty">
                 <h2 className="empty-title">从一个句子开始。</h2>
-                <p className="empty-sub">小说、剧本或随手草稿，都从这里开始。</p>
+                <p className="empty-sub">
+                  提出问题、贴一段需要处理的内容，或者直接开始聊。
+                </p>
                 <ol className="starters">
                   {STARTERS.map((s, i) => (
                     <li key={s}>
