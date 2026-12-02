@@ -42,6 +42,7 @@ class Settings:
     keep_recent_tokens: int = _int("KEEP_RECENT_TOKENS", 120000)
     summary_max_tokens: int = _int("SUMMARY_MAX_TOKENS", 6000)
     compress_chunk_tokens: int = _int("COMPRESS_CHUNK_TOKENS", 150000)
+    slow_request_ms: int = _int("SLOW_REQUEST_MS", 1000)
 
 
 settings = Settings()

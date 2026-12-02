@@ -1,0 +1,174 @@
+import asyncio
+import json
+import logging
+import os
+import time
+import uuid
+
+import redis as redis_lib
+import redis.asyncio as aioredis
+
+from . import compression, metrics
+from .config import settings
+from .db import SessionLocal
+from .models import Conversation
+from .redis_client import redis
+
+logger = logging.getLogger("novels.jobs")
+
+STREAM = "novels:jobs:compression"
+GROUP = "compression-workers"
+JOB_TTL = 3600
+WAIT_TIMEOUT = 900
+
+consumer_redis = aioredis.from_url(
+    settings.redis_url,
+    decode_responses=True,
+    protocol=2,
+    socket_timeout=None,
+    socket_keepalive=True,
+    health_check_interval=30,
+)
+
+
+def consumer_name() -> str:
+    return f"{os.getenv('HOSTNAME', 'host')}-{os.getpid()}"
+
+
+async def ensure_group() -> None:
+    try:
+        await redis.xgroup_create(STREAM, GROUP, id="0", mkstream=True)
+    except Exception as e:
+        if "BUSYGROUP" not in str(e):
+            raise
+
+
+async def enqueue(
+    conversation_id: str,
+    user_id: str,
+    kind: str,
+    keep_tokens: int | None = None,
+) -> tuple[str, bool]:
+    job_id = uuid.uuid4().hex[:16]
+    got = await redis.set(
+        f"novels:convjob:{conversation_id}", job_id, nx=True, ex=JOB_TTL
+    )
+    if not got:
+        existing = await redis.get(f"novels:convjob:{conversation_id}")
+        return (existing or job_id), False
+    payload = {
+        "job_id": job_id,
+        "conversation_id": conversation_id,
+        "user_id": user_id,
+        "kind": kind,
+        "keep_tokens": keep_tokens,
+    }
+    await redis.hset(
+        f"novels:job:{job_id}",
+        mapping={
+            "state": "queued",
+            "payload": json.dumps(payload, ensure_ascii=False),
+            "created_at": int(time.time()),
+        },
+    )
+    await redis.expire(f"novels:job:{job_id}", JOB_TTL)
+    await redis.xadd(
+        STREAM,
+        {"data": json.dumps(payload, ensure_ascii=False)},
+        maxlen=1000,
+        approximate=True,
+    )
+    logger.info("job enqueued id=%s conv=%s kind=%s", job_id, conversation_id, kind)
+    return job_id, True
+
+
+async def job_state(job_id: str) -> dict:
+    return await redis.hgetall(f"novels:job:{job_id}")
+
+
+async def wait_for_job(job_id: str, timeout: int = WAIT_TIMEOUT) -> dict:
+    deadline = time.monotonic() + timeout
+    while True:
+        data = await job_state(job_id)
+        state = data.get("state")
+        if state in ("done", "failed", "skipped"):
+            return data
+        if time.monotonic() > deadline:
+            return {**data, "state": "timeout"}
+        await asyncio.sleep(0.5)
+
+
+async def _set_state(job_id: str, state: str, **fields) -> None:
+    mapping = {"state": state, "updated_at": int(time.time())}
+    mapping.update({k: str(v) for k, v in fields.items()})
+    await redis.hset(f"novels:job:{job_id}", mapping=mapping)
+    await redis.expire(f"novels:job:{job_id}", JOB_TTL)
+
+
+async def _process(entry_id: str, raw: str) -> None:
+    payload = json.loads(raw)
+    job_id = payload["job_id"]
+    conv_id = payload["conversation_id"]
+    kind = payload["kind"]
+    started = time.monotonic()
+    await _set_state(job_id, "running")
+    try:
+        async with SessionLocal() as s:
+            conv = await s.get(Conversation, uuid.UUID(conv_id))
+            if conv is None:
+                await _set_state(job_id, "failed", message="会话不存在")
+                metrics.COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
+                return
+            result = await compression.compress_conversation(
+                s,
+                conv,
+                payload["user_id"],
+                kind,
+                payload.get("keep_tokens"),
+                allow_skip=(kind == "auto"),
+            )
+        status = "skipped" if result.get("skipped") else "done"
+        await _set_state(
+            job_id, status, result=json.dumps(result, ensure_ascii=False)
+        )
+        metrics.COMPRESSION_TOTAL.labels(kind=kind, status=status).inc()
+        metrics.COMPRESSION_DURATION.labels(kind=kind).observe(
+            time.monotonic() - started
+        )
+    except Exception as e:
+        message = str(getattr(e, "detail", e))
+        logger.exception("job failed id=%s conv=%s", job_id, conv_id)
+        await _set_state(job_id, "failed", message=message)
+        metrics.COMPRESSION_TOTAL.labels(kind=kind, status="failed").inc()
+    finally:
+        await redis.delete(f"novels:convjob:{conv_id}")
+
+
+async def consumer_loop(stop_event: asyncio.Event) -> None:
+    await ensure_group()
+    name = consumer_name()
+    logger.info("compression consumer started name=%s", name)
+    while not stop_event.is_set():
+        try:
+            resp = await consumer_redis.xreadgroup(
+                GROUP, name, {STREAM: ">"}, count=1, block=3000
+            )
+            if not resp:
+                continue
+            _, entries = resp[0]
+            for entry_id, fields in entries:
+                raw = fields.get("data", "{}")
+                try:
+                    await _process(entry_id, raw)
+                finally:
+                    await consumer_redis.xack(STREAM, GROUP, entry_id)
+                    await consumer_redis.xdel(STREAM, entry_id)
+        except asyncio.CancelledError:
+            break
+        except (redis_lib.exceptions.TimeoutError, redis_lib.exceptions.ConnectionError):
+            logger.warning("consumer redis idle/connection issue, retrying")
+            await asyncio.sleep(0.5)
+        except Exception:
+            logger.exception("consumer loop error")
+            await asyncio.sleep(1)
+    logger.info("compression consumer stopped name=%s", name)

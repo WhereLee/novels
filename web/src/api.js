@@ -37,7 +37,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
     }),
-  getMessages: (id) => jsonFetch(`/api/conversations/${id}/messages`),
+  getMessages: (id, { limit = 100, beforeId = null } = {}) => {
+    const params = new URLSearchParams();
+    params.set("limit", String(limit));
+    if (beforeId != null) params.set("before_id", String(beforeId));
+    return jsonFetch(`/api/conversations/${id}/messages?${params.toString()}`);
+  },
   compressConversation: (id, keepTokens) =>
     jsonFetch(`/api/conversations/${id}/compress`, {
       method: "POST",

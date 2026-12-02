@@ -4,17 +4,17 @@ import logging
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import compression, events, llm
+from . import compression, events, jobs, llm, metrics
 from .auth import (
     SESSION_COOKIE,
     create_session,
@@ -50,8 +50,14 @@ async def lifespan(_: FastAPI):
     async with SessionLocal() as s:
         await s.execute(text("SELECT 1"))
     await redis.ping()
+    stop_event = asyncio.Event()
+    consumer = asyncio.create_task(jobs.consumer_loop(stop_event))
     logger.info("startup complete")
     yield
+    stop_event.set()
+    consumer.cancel()
+    with suppress(asyncio.CancelledError):
+        await consumer
     await redis.aclose()
     await engine.dispose()
     logger.info("shutdown complete")
@@ -73,7 +79,14 @@ async def observability(request: Request, call_next):
         raise
     duration = int((time.monotonic() - start) * 1000)
     path = request.url.path
-    if not path.startswith("/assets"):
+    if not path.startswith("/assets") and path != "/metrics":
+        route = request.scope.get("route")
+        path_label = getattr(route, "path", None) or path
+        status_label = str(response.status_code)
+        metrics.API_REQUESTS.labels(request.method, path_label, status_label).inc()
+        metrics.API_DURATION.labels(request.method, path_label).observe(
+            duration / 1000
+        )
         level = logging.WARNING if response.status_code >= 400 else logging.INFO
         logger.log(
             level,
@@ -83,6 +96,15 @@ async def observability(request: Request, call_next):
             response.status_code,
             duration,
         )
+        if duration >= settings.slow_request_ms:
+            logger.warning(
+                "slow_request %s %s -> %d (%dms, threshold=%dms)",
+                request.method,
+                path,
+                response.status_code,
+                duration,
+                settings.slow_request_ms,
+            )
     response.headers["X-Request-ID"] = rid
     if path.startswith("/assets") and response.status_code == 200:
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
@@ -130,6 +152,26 @@ async def owned_conversation(
     if conv is None or conv.user_id != user.id:
         raise HTTPException(404, "会话不存在")
     return conv
+
+
+async def run_compression_job(
+    session: AsyncSession,
+    conv: Conversation,
+    user_id: str,
+    kind: str,
+    keep_tokens: int | None = None,
+) -> dict:
+    job_id, queued = await jobs.enqueue(str(conv.id), user_id, kind, keep_tokens)
+    if not queued:
+        logger.info("joined_compression_job conv=%s job=%s", conv.id, job_id)
+    data = await jobs.wait_for_job(job_id)
+    state = data.get("state")
+    if state == "failed":
+        raise HTTPException(502, f"上下文压缩失败：{data.get('message', '未知错误')}")
+    if state == "timeout":
+        raise HTTPException(504, "上下文压缩超时，请稍后重试")
+    session.expire_all()
+    return data
 
 
 # ---------- auth ----------
@@ -208,6 +250,12 @@ async def me(user: User = Depends(current_user)):
 
 
 # ---------- health / models ----------
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metrics_endpoint():
+    body, content_type = metrics.render()
+    return Response(content=body, media_type=content_type)
 
 
 @app.get("/api/health")
@@ -325,17 +373,21 @@ async def remove_conversation(
 @app.get("/api/conversations/{cid}/messages")
 async def messages(
     cid: str,
+    limit: int = Query(100, ge=1, le=500),
+    before_id: int | None = Query(None),
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ):
     conv = await owned_conversation(session, user, cid)
-    rows = (
-        await session.scalars(
-            select(Message)
-            .where(Message.conversation_id == conv.id)
-            .order_by(Message.id)
-        )
-    ).all()
+    stmt = select(Message).where(Message.conversation_id == conv.id)
+    if before_id is not None:
+        stmt = stmt.where(Message.id < before_id)
+    rows = list(
+        await session.scalars(stmt.order_by(Message.id.desc()).limit(limit + 1))
+    )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    rows.reverse()
     totals = await session.execute(
         select(
             func.coalesce(func.sum(Message.tokens_in), 0),
@@ -350,21 +402,41 @@ async def messages(
         "summary_until_id": conv.summary_until_id,
         "messages": [msg_dict(m) for m in rows],
         "totals": {"tokens_in": tin, "tokens_out": tout, "message_count": count},
+        "has_more": has_more,
     }
 
 
 @app.post("/api/conversations/{cid}/compress")
-async def compress_conversation(
+async def compress_endpoint(
     cid: str,
     body: CompressRequest,
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ):
     conv = await owned_conversation(session, user, cid)
-    result = await compression.compress_conversation(
-        session, conv, str(user.id), "manual", body.keep_tokens
+    job_id, queued = await jobs.enqueue(
+        str(conv.id), str(user.id), "manual", body.keep_tokens
     )
-    return {"ok": True, **result}
+    return JSONResponse(
+        {"ok": True, "job_id": job_id, "queued": queued}, status_code=202
+    )
+
+
+@app.get("/api/jobs/{job_id}")
+async def job_status(job_id: str, user: User = Depends(current_user)):
+    data = await jobs.job_state(job_id)
+    if not data:
+        raise HTTPException(404, "任务不存在")
+    payload = json.loads(data.get("payload") or "{}")
+    if payload.get("user_id") != str(user.id):
+        raise HTTPException(404, "任务不存在")
+    result_raw = data.get("result")
+    return {
+        "job_id": job_id,
+        "state": data.get("state"),
+        "message": data.get("message"),
+        "result": json.loads(result_raw) if result_raw else None,
+    }
 
 
 # ---------- events ----------
@@ -426,13 +498,7 @@ async def chat(
                 est,
                 compression.trigger_tokens(conv),
             )
-            result = await compression.compress_conversation(
-                session, conv, str(user.id), "auto", allow_skip=True
-            )
-            if result.get("skipped"):
-                logger.info(
-                    "auto_compress_skipped conv=%s (no foldable history)", conv.id
-                )
+            await run_compression_job(session, conv, str(user.id), "auto")
 
     created = False
     if conv is None:
@@ -560,8 +626,8 @@ async def chat(
                         )
                         fresh = await session.get(Conversation, conv_id)
                         if fresh is not None:
-                            await compression.compress_conversation(
-                                session, fresh, user_id, "auto", allow_skip=True
+                            await run_compression_job(
+                                session, fresh, user_id, "auto"
                             )
                         current_history = await build_history()
                         sent_chars[0] = sum(
@@ -613,7 +679,10 @@ async def chat(
             raise
         except Exception as e:
             status = "error"
-            logger.warning("chat.error conv=%s: %s", conv_id, llm.describe_error(e))
+            message = (
+                e.detail if isinstance(e, HTTPException) else llm.describe_error(e)
+            )
+            logger.warning("chat.error conv=%s: %s", conv_id, message)
             await _persist_quietly(
                 persist_assistant,
                 content_parts,
@@ -623,7 +692,7 @@ async def chat(
                 tokens_in,
                 tokens_out,
             )
-            yield sse({"type": "error", "message": llm.describe_error(e)})
+            yield sse({"type": "error", "message": message})
             return
         finally:
             logger.info(
@@ -637,6 +706,10 @@ async def chat(
                 tokens_in,
                 tokens_out,
             )
+            metrics.CHAT_TOTAL.labels(status=status).inc()
+            metrics.CHAT_DURATION.observe(time.monotonic() - started)
+            if first_token_ms is not None:
+                metrics.CHAT_FIRST_TOKEN.observe(first_token_ms / 1000)
 
         text_out = "".join(content_parts)
         reasoning_out = "".join(reasoning_parts)

@@ -1128,6 +1128,34 @@ a:focus-visible {
   color: var(--accent);
 }
 
+.load-older {
+  margin: 0 0 22px;
+}
+
+.load-older button {
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: color 0.12s;
+}
+
+.load-older button:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.load-older button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .archive-divider {
   margin: 6px 0 30px;
 }

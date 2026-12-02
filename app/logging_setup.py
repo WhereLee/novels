@@ -1,4 +1,5 @@
 import contextvars
+import json
 import logging
 import sys
 
@@ -7,10 +8,18 @@ request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 
 
-class RequestIdFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        record.request_id = request_id_var.get()
-        return True
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "req": request_id_var.get(),
+            "msg": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
 
 
 def setup_logging() -> None:
@@ -18,13 +27,7 @@ def setup_logging() -> None:
     if getattr(root, "_novels_configured", False):
         return
     handler = logging.StreamHandler(sys.stdout)
-    handler.addFilter(RequestIdFilter())
-    handler.setFormatter(
-        logging.Formatter(
-            "%(asctime)s %(levelname)-5s %(name)s [req=%(request_id)s] %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
-    )
+    handler.setFormatter(JsonFormatter())
     root.addHandler(handler)
     root.setLevel(logging.INFO)
     root._novels_configured = True  # type: ignore[attr-defined]

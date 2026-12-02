@@ -1,9 +1,17 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { api, streamChat } from "./api.js";
 import Sidebar from "./components/Sidebar.jsx";
 import Composer from "./components/Composer.jsx";
 import AuthScreen from "./components/AuthScreen.jsx";
 import Markdown from "./components/Markdown.jsx";
+import MessageRow from "./components/MessageRow.jsx";
 import ThinkingBlock from "./components/ThinkingBlock.jsx";
 import { Menu } from "./components/Icons.jsx";
 
@@ -14,6 +22,12 @@ const STARTERS = [
 ];
 
 const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
+
+function mergeMessages(prev, incoming) {
+  const map = new Map(prev.map((m) => [m.id, m]));
+  for (const m of incoming) map.set(m.id, m);
+  return [...map.values()].sort((a, b) => a.id - b.id);
+}
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -38,6 +52,8 @@ export default function App() {
   const [compInfo, setCompInfo] = useState({ summary: null, untilId: null });
   const [compression, setCompression] = useState(null);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
 
   const abortRef = useRef(null);
   const convRef = useRef(null);
@@ -48,6 +64,7 @@ export default function App() {
   const phaseRef = useRef(null);
   const streamTimerRef = useRef(null);
   const streamReasonTimerRef = useRef(null);
+  const pendingScrollRef = useRef(null);
   const threadRef = useRef(null);
   const pinnedRef = useRef(true);
 
@@ -70,12 +87,17 @@ export default function App() {
     }
   }, []);
 
-  const refreshMessages = useCallback(async (id) => {
+  const refreshMessages = useCallback(async (id, { merge = true } = {}) => {
     if (!id) return;
     const data = await api.getMessages(id);
-    setMessages(data.messages);
     setTotals(data.totals);
     setCompInfo({ summary: data.summary, untilId: data.summary_until_id });
+    if (merge) {
+      setMessages((prev) => mergeMessages(prev, data.messages));
+    } else {
+      setMessages(data.messages);
+      setHasMore(data.has_more);
+    }
     setConversations((prev) => {
       const rest = prev.filter((c) => c.id !== id);
       return [data.conversation, ...rest];
@@ -184,6 +206,14 @@ export default function App() {
     return () => window.removeEventListener("focus", onFocus);
   }, [handleStaleConversation]);
 
+  useLayoutEffect(() => {
+    const el = threadRef.current;
+    if (el && pendingScrollRef.current != null) {
+      el.scrollTop += el.scrollHeight - pendingScrollRef.current;
+      pendingScrollRef.current = null;
+    }
+  }, [messages]);
+
   useEffect(() => {
     const el = threadRef.current;
     if (!el || !pinnedRef.current) return;
@@ -217,17 +247,39 @@ export default function App() {
     setPhase(null);
     setError(null);
     setMessages([]);
+    setHasMore(false);
     setCompInfo({ summary: null, untilId: null });
     setSummaryOpen(false);
     setSidebarOpen(false);
     const conv = conversations.find((c) => c.id === id);
     if (conv) setModel(conv.model);
     try {
-      await refreshMessages(id);
+      await refreshMessages(id, { merge: false });
     } catch (e) {
       if (e.status === 404) handleStaleConversation(id);
       else if (e.status === 401) setUser(null);
       else setError(e.message);
+    }
+  };
+
+  const loadOlder = async () => {
+    if (!activeId || loadingOlder || messages.length === 0) return;
+    setLoadingOlder(true);
+    const el = threadRef.current;
+    pendingScrollRef.current = el ? el.scrollHeight : null;
+    try {
+      const data = await api.getMessages(activeId, {
+        beforeId: messages[0].id,
+        limit: 100,
+      });
+      setMessages((prev) => mergeMessages(prev, data.messages));
+      setHasMore(data.has_more);
+    } catch (e) {
+      pendingScrollRef.current = null;
+      if (e.status === 401) setUser(null);
+      else setError(e.message);
+    } finally {
+      setLoadingOlder(false);
     }
   };
 
@@ -237,6 +289,7 @@ export default function App() {
     activeIdRef.current = null;
     setActiveId(null);
     setMessages([]);
+    setHasMore(false);
     setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
     setStreaming("");
     setStreamReasoning("");
@@ -396,8 +449,6 @@ export default function App() {
       return;
     try {
       await api.compressConversation(activeId);
-      await refreshMessages(activeId);
-      await refreshConversations();
     } catch (e) {
       if (e.status === 401) setUser(null);
       else setError(e.message);
@@ -496,6 +547,13 @@ export default function App() {
 
         <div className="thread" ref={threadRef} onScroll={onThreadScroll}>
           <div className="thread-inner">
+            {activeId && hasMore && (
+              <div className="load-older">
+                <button onClick={loadOlder} disabled={loadingOlder}>
+                  {loadingOlder ? "加载中…" : "加载更早的消息"}
+                </button>
+              </div>
+            )}
             {isEmpty && (
               <div className="empty">
                 <h2 className="empty-title">从一个句子开始。</h2>
@@ -526,28 +584,7 @@ export default function App() {
 
             {messages.map((m) => (
               <Fragment key={m.id}>
-                <article className={`msg ${m.role}`}>
-                  {m.role === "assistant" ? (
-                    <>
-                      <div className="msg-role">MiMo</div>
-                      {m.reasoning ? (
-                        <ThinkingBlock
-                          text={m.reasoning}
-                          reasoningMs={m.reasoning_ms}
-                        />
-                      ) : null}
-                      <Markdown>{m.content}</Markdown>
-                      {m.tokens_out != null && (
-                        <div className="msg-tokens">
-                          ↑ {fmt(m.tokens_in)} 上下文 · ↓ {fmt(m.tokens_out)}{" "}
-                          输出
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="user-bubble">{m.content}</div>
-                  )}
-                </article>
+                <MessageRow m={m} />
                 {m.id === lastArchivedId && (
                   <div className="archive-divider">
                     <button onClick={() => setSummaryOpen(true)}>
