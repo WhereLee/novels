@@ -6,9 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models import Message
 
 
-async def list_all(
-    session: AsyncSession, conversation_id: uuid.UUID
-) -> list[Message]:
+async def list_all(session: AsyncSession, conversation_id: uuid.UUID) -> list[Message]:
     rows = await session.scalars(
         select(Message)
         .where(Message.conversation_id == conversation_id)
@@ -56,7 +54,7 @@ async def totals(
         ).where(Message.conversation_id == conversation_id)
     )
     tin, tout, count = result.one()
-    return int(tin), int(tout), int(count)
+    return int(tin or 0), int(tout or 0), int(count or 0)
 
 
 async def sum_content_chars(
@@ -64,12 +62,13 @@ async def sum_content_chars(
     conversation_id: uuid.UUID,
     after_id: int | None = None,
 ) -> int:
-    stmt = select(
-        func.coalesce(func.sum(func.length(Message.content)), 0)
-    ).where(Message.conversation_id == conversation_id)
+    stmt = select(func.coalesce(func.sum(func.length(Message.content)), 0)).where(
+        Message.conversation_id == conversation_id
+    )
     if after_id:
         stmt = stmt.where(Message.id > after_id)
-    return int(await session.scalar(stmt) or 0)
+    value = await session.scalar(stmt)
+    return int(value) if value is not None else 0
 
 
 async def add(session: AsyncSession, message: Message) -> Message:

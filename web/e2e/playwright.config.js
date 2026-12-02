@@ -37,7 +37,7 @@ export default defineConfig({
   ],
   use: {
     baseURL: BACKEND_URL,
-    channel: "msedge",
+    channel: IS_CI ? undefined : "msedge",
     headless: true,
     locale: "zh-CN",
     trace: "retain-on-failure",

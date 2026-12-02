@@ -1,0 +1,7 @@
+# Test / dev-only dependencies (install into .venv):
+#   .venv/Scripts/python.exe -m pip install -r tests/requirements-dev.txt
+pytest>=8
+pytest-asyncio>=0.24
+pytest-cov>=5
+ruff>=0.6
+mypy>=1.11

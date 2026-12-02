@@ -132,9 +132,7 @@ async def compress_conversation(
         )
         rows = await messages_repo.list_all(session, conv.id)
         window = [
-            m
-            for m in rows
-            if not conv.summary_until_id or m.id > conv.summary_until_id
+            m for m in rows if not conv.summary_until_id or m.id > conv.summary_until_id
         ]
         cpt = chars_per_token(conv)
         total_chars = sum(len(m.content) for m in window)
@@ -194,9 +192,7 @@ async def compress_conversation(
                     "total": len(chunks),
                 },
             )
-            summary, ci, co = await _summarize(
-                settings.compress_model, summary, chunk
-            )
+            summary, ci, co = await _summarize(settings.compress_model, summary, chunk)
             if ci is not None:
                 tin = ci
             if co is not None:
@@ -275,6 +271,6 @@ async def compress_conversation(
                 "message": message,
             },
         )
-        raise ServiceError(message, 502)
+        raise ServiceError(message, 502) from e
     finally:
         await _release_lock(conv.id)

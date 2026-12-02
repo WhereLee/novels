@@ -20,14 +20,12 @@ async def register(session: AsyncSession, username: str, password: str) -> User:
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        raise ServiceError("用户名已被占用", 409)
+        raise ServiceError("用户名已被占用", 409) from None
     await session.refresh(user)
     return user
 
 
-async def authenticate(
-    session: AsyncSession, username: str, password: str
-) -> User:
+async def authenticate(session: AsyncSession, username: str, password: str) -> User:
     user = await users_repo.get_by_username(session, username)
     if user is None or not verify_password(user.password_hash, password):
         raise ServiceError("用户名或密码错误", 401)

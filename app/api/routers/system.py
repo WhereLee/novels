@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core import metrics
 from ...core.config import settings

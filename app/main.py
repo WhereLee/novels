@@ -10,7 +10,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
-from .api.routers import auth, chat, conversations, events, jobs as jobs_router, system
+from .api.routers import auth, chat, conversations, events, system
+from .api.routers import jobs as jobs_router
 from .core import metrics
 from .core.config import ROOT, settings
 from .core.db import SessionLocal, engine
@@ -69,9 +70,7 @@ async def observability(request: Request, call_next):
         path_label = getattr(route, "path", None) or path
         status_label = str(response.status_code)
         metrics.API_REQUESTS.labels(request.method, path_label, status_label).inc()
-        metrics.API_DURATION.labels(request.method, path_label).observe(
-            duration / 1000
-        )
+        metrics.API_DURATION.labels(request.method, path_label).observe(duration / 1000)
         level = logging.WARNING if response.status_code >= 400 else logging.INFO
         logger.log(
             level,

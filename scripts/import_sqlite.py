@@ -11,7 +11,7 @@ import asyncio
 import sqlite3
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ SQLITE_PATH = ROOT / "data" / "chat.db"
 
 
 def ts(value: int) -> datetime:
-    return datetime.fromtimestamp(int(value), tz=timezone.utc)
+    return datetime.fromtimestamp(int(value), tz=UTC)
 
 
 async def main(username: str, db_path: Path) -> None:

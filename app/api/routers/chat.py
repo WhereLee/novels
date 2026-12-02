@@ -84,7 +84,7 @@ async def chat(
         try:
             conv_id_in = uuid.UUID(req.conversation_id)
         except ValueError:
-            raise ServiceError("会话不存在", 404)
+            raise ServiceError("会话不存在", 404) from None
         conv = await conversations_repo.get_owned(session, conv_id_in, user.id)
         if conv is None:
             raise ServiceError("会话不存在", 404)
@@ -231,13 +231,9 @@ async def chat(
                         )
                         fresh = await conversations_repo.get_by_id(session, conv_id)
                         if fresh is not None:
-                            await jobs.enqueue_and_wait(
-                                session, fresh, user_id, "auto"
-                            )
+                            await jobs.enqueue_and_wait(session, fresh, user_id, "auto")
                         current_history = await build_history()
-                        sent_chars[0] = sum(
-                            len(h["content"]) for h in current_history
-                        )
+                        sent_chars[0] = sum(len(h["content"]) for h in current_history)
                         continue
                     raise
             async with stream:
@@ -249,9 +245,7 @@ async def chat(
                             if t_reasoning is None:
                                 t_reasoning = time.monotonic()
                                 if first_token_ms is None:
-                                    first_token_ms = int(
-                                        (t_reasoning - started) * 1000
-                                    )
+                                    first_token_ms = int((t_reasoning - started) * 1000)
                             reasoning_parts.append(rc)
                             chunks_count += 1
                             yield _json_sse({"type": "reasoning", "text": rc})
@@ -260,9 +254,7 @@ async def chat(
                             if t_content is None:
                                 t_content = time.monotonic()
                                 if first_token_ms is None:
-                                    first_token_ms = int(
-                                        (t_content - started) * 1000
-                                    )
+                                    first_token_ms = int((t_content - started) * 1000)
                             content_parts.append(piece)
                             chunks_count += 1
                             yield _json_sse({"type": "delta", "text": piece})

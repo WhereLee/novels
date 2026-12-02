@@ -18,13 +18,11 @@ from ..deps import current_user
 router = APIRouter()
 
 
-async def _owned(
-    session: AsyncSession, user, cid: str
-) -> Conversation:
+async def _owned(session: AsyncSession, user, cid: str) -> Conversation:
     try:
         conv_id = uuid.UUID(cid)
     except ValueError:
-        raise ServiceError("会话不存在", 404)
+        raise ServiceError("会话不存在", 404) from None
     conv = await conversations_repo.get_owned(session, conv_id, user.id)
     if conv is None:
         raise ServiceError("会话不存在", 404)

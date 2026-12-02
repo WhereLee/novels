@@ -1,3 +1,5 @@
+from typing import Any, cast
+
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -31,14 +33,14 @@ async def stream_chat(model: str, messages: list[dict]):
     try:
         return await c.chat.completions.create(
             model=model,
-            messages=messages,
+            messages=cast(Any, messages),
             stream=True,
             stream_options={"include_usage": True},
         )
     except APIStatusError as e:
         if e.status_code == 400:
             return await c.chat.completions.create(
-                model=model, messages=messages, stream=True
+                model=model, messages=cast(Any, messages), stream=True
             )
         raise
 

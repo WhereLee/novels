@@ -1,5 +1,5 @@
 import json
-from typing import Any
+from typing import Any, cast
 
 from ..core.redis import redis
 
@@ -21,7 +21,9 @@ async def publish(user_id: str, event: dict[str, Any]) -> None:
 
 
 async def read(user_id: str, last_id: str, block_ms: int = 15000):
-    resp = await redis.xread({_key(user_id): last_id}, block=block_ms, count=100)
+    resp = cast(
+        Any, await redis.xread({_key(user_id): last_id}, block=block_ms, count=100)
+    )
     if not resp:
         return []
     _, entries = resp[0]

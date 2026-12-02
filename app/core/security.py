@@ -1,5 +1,6 @@
 import secrets
 import uuid
+from typing import cast
 
 from argon2 import PasswordHasher
 
@@ -35,7 +36,7 @@ async def destroy_session(token: str) -> None:
 
 
 async def session_user_id(token: str) -> uuid.UUID | None:
-    raw = await redis.get(SESSION_PREFIX + token)
+    raw = cast(str | None, await redis.get(SESSION_PREFIX + token))
     if not raw:
         return None
     try:

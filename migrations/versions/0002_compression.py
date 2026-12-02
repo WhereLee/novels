@@ -5,8 +5,9 @@ Revises: 0001
 Create Date: 2026-12-03
 
 """
-from alembic import op
+
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0002"
@@ -73,9 +74,7 @@ def upgrade() -> None:
             nullable=False,
         ),
     )
-    op.create_index(
-        "ix_compressions_conversation", "compressions", ["conversation_id"]
-    )
+    op.create_index("ix_compressions_conversation", "compressions", ["conversation_id"])
 
 
 def downgrade() -> None:

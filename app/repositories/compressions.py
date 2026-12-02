@@ -10,9 +10,7 @@ async def add(session: AsyncSession, compression: Compression) -> None:
     session.add(compression)
 
 
-async def last_kind(
-    session: AsyncSession, conversation_id: uuid.UUID
-) -> str | None:
+async def last_kind(session: AsyncSession, conversation_id: uuid.UUID) -> str | None:
     return await session.scalar(
         select(Compression.kind)
         .where(Compression.conversation_id == conversation_id)

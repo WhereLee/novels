@@ -17,9 +17,7 @@ async def list_for_user(
     return list(rows)
 
 
-async def get_by_id(
-    session: AsyncSession, conv_id: uuid.UUID
-) -> Conversation | None:
+async def get_by_id(session: AsyncSession, conv_id: uuid.UUID) -> Conversation | None:
     return await session.get(Conversation, conv_id)
 
 
@@ -69,9 +67,7 @@ async def remove(session: AsyncSession, conv: Conversation) -> None:
     await session.execute(delete(Conversation).where(Conversation.id == conv.id))
 
 
-def apply_compression(
-    conv: Conversation, summary: str, until_message_id: int
-) -> None:
+def apply_compression(conv: Conversation, summary: str, until_message_id: int) -> None:
     conv.summary = summary
     conv.summary_until_id = until_message_id
     conv.context_tokens = 0

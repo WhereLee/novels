@@ -10,7 +10,8 @@ export const WEB_DIR = path.resolve(E2E_ROOT, ".."); // web
 export const REPO_ROOT = path.resolve(WEB_DIR, ".."); // repository root
 
 export const E2E_DB_NAME = "novels_e2e";
-export const E2E_REDIS_URL = "redis://127.0.0.1:6379/14";
+export const E2E_REDIS_URL =
+  process.env.E2E_REDIS_URL || "redis://127.0.0.1:6379/14";
 export const BACKEND_PORT = 8001;
 export const STUB_PORT = 9100;
 
@@ -34,6 +35,8 @@ export function readDotEnv(file = path.join(REPO_ROOT, ".env")) {
 
 /** Build postgresql+asyncpg://<user>:<pw>@host:port/<db> reusing credentials from .env. */
 export function buildDatabaseUrl(dbName = E2E_DB_NAME) {
+  const override = (process.env.E2E_DATABASE_URL || "").trim();
+  if (override) return override;
   const dotenv = readDotEnv();
   const raw = (dotenv.DATABASE_URL || "").trim();
   if (!raw) {
@@ -84,7 +87,12 @@ export const PSQL_EXE = firstExistingPath(
 );
 
 export const REDIS_CLI = firstExistingPath(
-  [process.env.E2E_REDIS_CLI, "F:/Redis/redis-cli.exe", "C:/Program Files/Redis/redis-cli.exe"],
+  [
+    process.env.E2E_REDIS_CLI,
+    "F:/Redis/redis-cli.exe",
+    "C:/Program Files/Redis/redis-cli.exe",
+    "redis-cli",
+  ],
   ""
 );
 

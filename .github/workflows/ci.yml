@@ -1,0 +1,157 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: novels_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_test
+      REDIS_URL: redis://127.0.0.1:6379/13
+      MIMO_API_KEY: test-key
+      APP_ORIGIN: http://127.0.0.1:8000
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r tests/requirements-dev.txt
+      - name: Lint
+        run: ruff check app tests migrations scripts
+      - name: Format check
+        run: ruff format --check app tests migrations scripts
+      - name: Type check
+        run: mypy app
+      - name: Migrate
+        run: alembic upgrade head
+      - name: Tests with coverage gate
+        run: >
+          pytest -q
+          --cov=app --cov-report=term --cov-report=xml:reports/coverage.xml
+          --cov-fail-under=95
+          --junitxml=reports/junit.xml
+      - name: Upload backend reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-reports
+          path: reports/
+          if-no-files-found: ignore
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Component tests
+        run: npm run test
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: novels_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      CI: "true"
+      E2E_DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_e2e
+      E2E_REDIS_URL: redis://127.0.0.1:6379/14
+      E2E_PG_SUPERUSER: postgres
+      E2E_PG_SUPERPASS: root
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install psql client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Backend venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Frontend deps and build
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Playwright browser
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: E2E
+        working-directory: web
+        run: npx playwright test --config=e2e/playwright.config.js
+      - name: Upload e2e artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts
+          path: |
+            web/e2e/report
+            web/e2e/test-results
+          if-no-files-found: ignore

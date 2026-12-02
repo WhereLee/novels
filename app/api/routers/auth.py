@@ -24,9 +24,7 @@ USERNAME_RE = re.compile(r"[\w\-]{2,32}")
 
 
 def _auth_response(user) -> JSONResponse:
-    response = JSONResponse(
-        {"user": {"id": str(user.id), "username": user.username}}
-    )
+    response = JSONResponse({"user": {"id": str(user.id), "username": user.username}})
     return response
 
 

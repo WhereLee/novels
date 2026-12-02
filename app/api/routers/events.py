@@ -30,7 +30,8 @@ async def event_stream(request: Request, user=Depends(current_user)):
                 if entries:
                     for entry_id, ev in entries:
                         cursor = entry_id
-                        yield f"id: {entry_id}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                        payload = json.dumps(ev, ensure_ascii=False)
+                        yield f"id: {entry_id}\ndata: {payload}\n\n"
                 else:
                     yield ": ping\n\n"
         except asyncio.CancelledError:
