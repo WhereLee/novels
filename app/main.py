@@ -40,13 +40,16 @@ async def health():
 async def models():
     configured = [settings.model_default, settings.model_alt]
     upstream = await llm.list_upstream_models()
-    if not upstream:
-        return {"models": configured, "default": configured[0], "source": "fallback"}
-    ordered = [m for m in configured if m in upstream] + [
-        m for m in upstream if m not in configured
-    ]
-    default = configured[0] if configured[0] in upstream else ordered[0]
-    return {"models": ordered, "default": default, "source": "upstream"}
+    if upstream:
+        present = [m for m in configured if m in upstream]
+        if present:
+            default = (
+                settings.model_default
+                if settings.model_default in present
+                else present[0]
+            )
+            return {"models": present, "default": default, "source": "upstream"}
+    return {"models": configured, "default": configured[0], "source": "fallback"}
 
 
 @app.get("/api/conversations")
