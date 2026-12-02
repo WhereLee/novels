@@ -26,7 +26,10 @@ const STARTERS = [
 const fmt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
 
 function mergeMessages(prev, incoming) {
-  const map = new Map(prev.map((m) => [m.id, m]));
+  const base = prev.filter(
+    (m) => !(typeof m.id === "string" && m.id.startsWith("local-"))
+  );
+  const map = new Map(base.map((m) => [m.id, m]));
   for (const m of incoming) map.set(m.id, m);
   return [...map.values()].sort((a, b) => a.id - b.id);
 }

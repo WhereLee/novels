@@ -114,7 +114,6 @@ async def enqueue_and_wait(session, conv, user_id: str, kind: str, keep_tokens=N
         )
     if state == "timeout":
         raise ServiceError("上下文压缩超时，请稍后重试", 504)
-    session.expire_all()
     return data
 
 
@@ -166,8 +165,9 @@ async def _process(entry_id: str, raw: str) -> None:
 
 async def _reclaim_stale(name: str) -> None:
     try:
+        # Redis 5 的 XPENDING 不支持 IDLE 过滤，空闲判定交给 XCLAIM 的 min-idle-time
         pending = await consumer_redis.xpending_range(
-            STREAM, GROUP, min="-", max="+", count=5, idle=RECLAIM_IDLE_MS
+            STREAM, GROUP, min="-", max="+", count=10
         )
     except Exception:
         logger.warning("xpending failed during reclaim")

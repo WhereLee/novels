@@ -204,7 +204,7 @@ async def compress_conversation(
         if not summary:
             raise ServiceError("摘要生成失败，请稍后重试", 502)
 
-        compressions_repo.add(
+        await compressions_repo.add(
             session,
             Compression(
                 conversation_id=conv.id,

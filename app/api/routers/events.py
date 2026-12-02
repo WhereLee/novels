@@ -1,6 +1,7 @@
 import asyncio
 import json
 
+import redis as redis_lib
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
@@ -17,7 +18,15 @@ async def event_stream(request: Request, user=Depends(current_user)):
         try:
             yield ": connected\n\n"
             while True:
-                entries = await event_bus.read(str(user.id), cursor)
+                try:
+                    entries = await event_bus.read(str(user.id), cursor)
+                except (
+                    redis_lib.exceptions.TimeoutError,
+                    redis_lib.exceptions.ConnectionError,
+                ):
+                    yield ": retry\n\n"
+                    await asyncio.sleep(0.5)
+                    continue
                 if entries:
                     for entry_id, ev in entries:
                         cursor = entry_id

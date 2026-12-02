@@ -103,8 +103,7 @@ async def chat(
                 trigger,
             )
             await jobs.enqueue_and_wait(session, conv, str(user.id), "auto")
-            session.expire_all()
-            conv = await conversations_repo.get_by_id(session, conv.id)
+            await session.refresh(conv)
 
     created = False
     if conv is None:
