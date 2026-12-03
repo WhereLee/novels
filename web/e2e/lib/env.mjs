@@ -2,6 +2,7 @@
 // The password is read from the repository .env and must never be printed.
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const E2E_DIR = path.dirname(fileURLToPath(import.meta.url)); // web/e2e/lib
@@ -65,9 +66,22 @@ export function buildPgConn(dbName = E2E_DB_NAME) {
   };
 }
 
+function binaryAvailable(candidate) {
+  if (!candidate) return false;
+  if (candidate.includes("/") || candidate.includes("\\")) {
+    return fs.existsSync(candidate);
+  }
+  try {
+    execFileSync(candidate, ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function firstExistingPath(candidates, fallback) {
   for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) return candidate;
+    if (binaryAvailable(candidate)) return candidate;
   }
   return fallback;
 }
