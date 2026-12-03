@@ -107,6 +107,7 @@ def conv_namespace(**overrides: Any) -> SimpleNamespace:
         "model": DEFAULT_MODEL,
         "summary": None,
         "summary_until_id": None,
+        "summary_from_offset": 0,
         "context_tokens": 0,
         "last_context_chars": 0,
         "auto_compress": True,

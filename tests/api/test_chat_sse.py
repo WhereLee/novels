@@ -227,6 +227,8 @@ class TestChatHappyPath:
         seeded = await seed_messages(db, conv.id, 2, content="旧内容")
         conv.summary = "压缩摘要"
         conv.summary_until_id = seeded[0].id
+        # P3 partial fold: "旧内容" was folded, only the "0000" suffix stays live
+        conv.summary_from_offset = 3
         await db.commit()
 
         await auth_user.client.post(
@@ -237,7 +239,10 @@ class TestChatHappyPath:
         history = fake_llm.calls[0]["messages"]
         assert history[0]["role"] == "system"
         assert "压缩摘要" in history[0]["content"]
-        assert history[1] == {"role": "assistant", "content": seeded[1].content}
+        # the summary replaces the folded prefix; only the boundary suffix is
+        # replayed, never the whole boundary message
+        assert history[1] == {"role": "user", "content": seeded[0].content[3:]}
+        assert history[2] == {"role": "assistant", "content": seeded[1].content}
         assert history[-1] == {"role": "user", "content": "新问题"}
 
 
@@ -445,6 +450,8 @@ class TestChatResumesAfterAutoCompression:
                 assert row is not None
                 row.summary = summary_text
                 row.summary_until_id = until_id
+                # the boundary message was folded as a whole
+                row.summary_from_offset = len(seeded[-1].content)
                 row.context_tokens = 0
                 row.last_context_chars = 0
                 await worker_session.commit()
@@ -467,6 +474,7 @@ class TestChatResumesAfterAutoCompression:
         meta = events[0]["conversation"]
         assert meta["id"] == str(conv.id)
         assert meta["summary_until_id"] == until_id
+        assert meta["summary_from_offset"] == len(seeded[-1].content)
 
         # The history sent upstream starts with the fresh summary and only
         # keeps messages newer than summary_until_id.

@@ -17,6 +17,14 @@ async def event_stream(request: Request, user=Depends(current_user)):
         cursor = request.headers.get("last-event-id") or "$"
         try:
             yield ": connected\n\n"
+            if cursor not in ("", "$", "0", "0-0"):
+                first = await event_bus.earliest_id(str(user.id))
+                if first and event_bus.compare_ids(first, cursor) > 0:
+                    payload = json.dumps(
+                        {"type": "resync_required"}, ensure_ascii=False
+                    )
+                    yield f"data: {payload}\n\n"
+                    cursor = "0"
             while True:
                 try:
                     entries = await event_bus.read(str(user.id), cursor)

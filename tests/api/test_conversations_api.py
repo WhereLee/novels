@@ -42,6 +42,7 @@ class TestListConversations:
             "created_at",
             "updated_at",
             "summary_until_id",
+            "summary_from_offset",
             "context_tokens",
             "auto_compress",
             "context_limit",
@@ -49,6 +50,8 @@ class TestListConversations:
         assert first["title"] == "新会话"
         assert first["auto_compress"] is True
         assert first["context_tokens"] == 0
+        assert first["summary_until_id"] is None
+        assert first["summary_from_offset"] == 0
 
     async def test_requires_login(self, client):
         assert (await client.get("/api/conversations")).status_code == 401
@@ -250,6 +253,7 @@ class TestMessagesEndpoint:
         assert body["summary_until_id"] == seeded[0].id
         assert body["last_compression_kind"] == "auto"
         assert body["conversation"]["summary_until_id"] == seeded[0].id
+        assert body["conversation"]["summary_from_offset"] == 0
 
 
 class TestCompressEndpoint:

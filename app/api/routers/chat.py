@@ -160,9 +160,7 @@ async def chat(
                         hist.append(
                             {
                                 "role": boundary.role,
-                                "content": boundary.content[
-                                    c.summary_from_offset :
-                                ],
+                                "content": boundary.content[c.summary_from_offset :],
                             }
                         )
             hist += [

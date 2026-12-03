@@ -1,4 +1,4 @@
-"""Alembic roundtrip against the throw-away database (0002 -> 0001 -> head)."""
+"""Alembic roundtrip against the throw-away database (0003 -> 0002 -> 0001 -> head)."""
 
 from __future__ import annotations
 
@@ -65,8 +65,25 @@ class TestMigrationRoundtrip:
     async def test_downgrade_then_upgrade_restores_schema(self):
         await engine.dispose()
         try:
-            down = run_alembic("downgrade", "0001")
-            assert down.returncode == 0, down.stderr
+            # 0003 -> 0002: only the partial-fold columns disappear
+            down3 = run_alembic("downgrade", "0002")
+            assert down3.returncode == 0, down3.stderr
+
+            assert await _version() == "0002"
+            assert {
+                "users",
+                "conversations",
+                "messages",
+                "compressions",
+            } <= await _tables()
+            conv_columns = await _columns("conversations")
+            assert "summary_until_id" in conv_columns
+            assert "summary_from_offset" not in conv_columns
+            assert "char_offset" not in await _columns("compressions")
+
+            # 0002 -> 0001: the whole compression feature disappears
+            down2 = run_alembic("downgrade", "0001")
+            assert down2.returncode == 0, down2.stderr
 
             assert await _version() == "0001"
             tables = await _tables()
@@ -75,7 +92,15 @@ class TestMigrationRoundtrip:
 
             conv_columns = await _columns("conversations")
             assert {"id", "user_id", "title", "model"} <= conv_columns
-            assert not {"summary", "summary_until_id", "context_tokens"} & conv_columns
+            assert (
+                not {
+                    "summary",
+                    "summary_until_id",
+                    "summary_from_offset",
+                    "context_tokens",
+                }
+                & conv_columns
+            )
 
             indexes = await _indexes()
             assert "ix_messages_conversation" in indexes
@@ -85,7 +110,7 @@ class TestMigrationRoundtrip:
             up = run_alembic("upgrade", "head")
             assert up.returncode == 0, up.stderr
 
-        assert (await _version()).startswith("0002")
+        assert await _version() == "0003"
 
         tables = await _tables()
         assert {"users", "conversations", "messages", "compressions"} <= tables
@@ -94,6 +119,7 @@ class TestMigrationRoundtrip:
         assert {
             "summary",
             "summary_until_id",
+            "summary_from_offset",
             "context_tokens",
             "last_context_chars",
             "auto_compress",
@@ -105,6 +131,7 @@ class TestMigrationRoundtrip:
             "kind",
             "model",
             "until_message_id",
+            "char_offset",
             "keep_tokens",
             "input_tokens",
             "output_tokens",
@@ -132,4 +159,4 @@ class TestMigrationRoundtrip:
             "WHERE table_schema='public' AND is_identity='YES'"
         )
         assert {"id"} <= set(identities)
-        assert (await _version()).startswith("0002")
+        assert await _version() == "0003"
