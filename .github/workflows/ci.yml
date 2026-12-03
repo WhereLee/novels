@@ -163,6 +163,19 @@ jobs:
       - name: E2E (chromium)
         working-directory: web
         run: npx playwright test --config=e2e/playwright.config.js --project=chromium
+      - name: Refresh Linux visual baselines
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        working-directory: web
+        run: >-
+          npx playwright test --config=e2e/playwright.config.js
+          --project=visual-chromium --update-snapshots
+      - name: Upload visual baselines
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-snapshots
+          path: web/e2e/tests/visual.spec.js-snapshots
+          if-no-files-found: error
       - name: Upload e2e artifacts
         if: failure()
         uses: actions/upload-artifact@v4
