@@ -37,11 +37,42 @@ export default defineConfig({
   ],
   use: {
     baseURL: BACKEND_URL,
-    channel: IS_CI ? undefined : "msedge",
     headless: true,
     locale: "zh-CN",
     trace: "retain-on-failure",
   },
+  projects: [
+    {
+      name: "chromium",
+      testMatch: /chat-flow\.spec\.js/,
+      use: { channel: IS_CI ? undefined : "msedge" },
+    },
+    {
+      name: "firefox",
+      testMatch: /chat-flow\.spec\.js/,
+      use: { browserName: "firefox" },
+    },
+    {
+      name: "webkit",
+      testMatch: /chat-flow\.spec\.js/,
+      use: { browserName: "webkit" },
+    },
+    {
+      name: "mobile-chromium",
+      testMatch: /mobile\.spec\.js/,
+      use: {
+        channel: IS_CI ? undefined : "msedge",
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+      },
+    },
+    {
+      name: "visual-chromium",
+      testMatch: /visual\.spec\.js/,
+      use: { channel: IS_CI ? undefined : "msedge" },
+    },
+  ],
   webServer: [
     {
       // Local OpenAI-compatible stub. The real MiMo upstream is never contacted.

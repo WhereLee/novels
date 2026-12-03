@@ -16,3 +16,4 @@ htmlcov/
 .mypy_cache/
 test-results/
 playwright-report/
+.worktrees/

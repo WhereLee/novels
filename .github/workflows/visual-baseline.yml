@@ -1,0 +1,68 @@
+name: visual-baseline
+
+on:
+  workflow_dispatch:
+
+jobs:
+  update-baselines:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: root
+          POSTGRES_DB: novels_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      CI: "true"
+      E2E_DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_e2e
+      E2E_REDIS_URL: redis://127.0.0.1:6379/14
+      E2E_PG_SUPERUSER: postgres
+      E2E_PG_SUPERPASS: root
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install psql client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client redis-tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Backend venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Frontend build
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Playwright chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Update visual baselines
+        working-directory: web
+        run: npm run e2e:visual:update
+      - name: Upload snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-snapshots
+          path: web/e2e/tests/visual.spec.js-snapshots
+          if-no-files-found: error
