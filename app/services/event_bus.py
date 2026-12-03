@@ -20,6 +20,26 @@ async def publish(user_id: str, event: dict[str, Any]) -> None:
     )
 
 
+async def earliest_id(user_id: str) -> str | None:
+    try:
+        info = await redis.xinfo_stream(_key(user_id))
+    except Exception:
+        return None
+    first = info.get("first-entry") if isinstance(info, dict) else None
+    if not first:
+        return None
+    return first[0]
+
+
+def compare_ids(a: str, b: str) -> int:
+    """Compare two redis stream ids like ``1700000000000-0``."""
+    am, _, aseq = a.partition("-")
+    bm, _, bseq = b.partition("-")
+    left = (int(am), int(aseq or 0))
+    right = (int(bm), int(bseq or 0))
+    return (left > right) - (left < right)
+
+
 async def read(user_id: str, last_id: str, block_ms: int = 15000):
     resp = cast(
         Any, await redis.xread({_key(user_id): last_id}, block=block_ms, count=100)

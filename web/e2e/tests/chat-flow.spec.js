@@ -212,3 +212,38 @@ test("7) 自动压缩请求成功、无重复消息、边界标注（自动）",
   await expect(boundary).toBeVisible({ timeout: 30_000 });
   await expect(boundary).toContainText(AUTO_KIND);
 });
+
+test("8) 双标签页：生成指示、跨标签预览与完成同步", async ({
+  appPage: page,
+}) => {
+  await page.goto("/");
+  const openText = "跨标签同步开场：" + FILLER.slice(0, 12);
+  await fillAndSend(page, openText);
+  await expect(page.getByText(SHORT_MARKER).first()).toBeVisible({
+    timeout: 60_000,
+  });
+
+  const second = await page.context().newPage();
+  await second.goto("/");
+  await second.locator(".conv-item").first().click();
+  await expect(
+    second.getByRole("heading", { name: titleOf(openText) })
+  ).toBeVisible();
+
+  const slow = "长文慢速：" + FILLER.repeat(15);
+  await fillAndSend(page, slow);
+
+  await expect(second.getByText("另一个窗口正在生成…")).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(second.getByText(/关于你提交的长文/).first()).toBeVisible({
+    timeout: 30_000,
+  });
+
+  await expect(page.getByTitle("停止生成")).toBeHidden({ timeout: 60_000 });
+  await expect(second.getByText(LONG_MARKER).first()).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(second.getByText("另一个窗口正在生成…")).toBeHidden();
+  await second.close();
+});

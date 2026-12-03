@@ -48,6 +48,8 @@ export default function App() {
   const [streamReasoning, setStreamReasoning] = useState("");
   const [phase, setPhase] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [remoteGen, setRemoteGen] = useState(null);
+  const [remoteText, setRemoteText] = useState("");
   const [error, setError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [budget, setBudget] = useState({
@@ -67,6 +69,7 @@ export default function App() {
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const abortRef = useRef(null);
+  const busyRef = useRef(false);
   const convRef = useRef(null);
   const activeIdRef = useRef(null);
   const streamTextRef = useRef("");
@@ -96,6 +99,8 @@ export default function App() {
   const ctxPct = ctxBudget
     ? Math.min(100, Math.round((ctxUsed / ctxBudget) * 100))
     : 0;
+  const remoteGenerating =
+    !!remoteGen && remoteGen.conversationId === activeId && !busy;
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -155,6 +160,48 @@ export default function App() {
         });
       } else if (ev.type === "conversation.deleted") {
         handleStaleConversation(ev.id);
+      } else if (ev.type === "chat.started") {
+        if (!busyRef.current && activeIdRef.current === ev.conversation_id) {
+          setRemoteGen({
+            conversationId: ev.conversation_id,
+            generationId: ev.generation_id,
+          });
+          setRemoteText("");
+        }
+      } else if (ev.type === "chat.delta") {
+        if (!busyRef.current && activeIdRef.current === ev.conversation_id) {
+          setRemoteGen((prev) =>
+            prev && prev.generationId === ev.generation_id
+              ? prev
+              : {
+                  conversationId: ev.conversation_id,
+                  generationId: ev.generation_id,
+                }
+          );
+          setRemoteText((prev) => prev + ev.text);
+        }
+      } else if (ev.type === "chat.completed") {
+        setRemoteGen((prev) =>
+          prev && prev.generationId === ev.generation_id ? null : prev
+        );
+        setRemoteText("");
+        refreshConversations();
+        if (!busyRef.current && activeIdRef.current === ev.conversation_id) {
+          refreshMessages(ev.conversation_id);
+        }
+      } else if (ev.type === "chat.cancelled") {
+        setRemoteGen((prev) =>
+          prev && prev.generationId === ev.generation_id ? null : prev
+        );
+        setRemoteText("");
+        if (!busyRef.current && activeIdRef.current === ev.conversation_id) {
+          refreshMessages(ev.conversation_id);
+          refreshConversations();
+        }
+      } else if (ev.type === "resync_required") {
+        refreshConversations();
+        const id = activeIdRef.current;
+        if (id && !busyRef.current) refreshMessages(id);
       } else if (ev.type === "compression.started") {
         setCompression({ phase: "started", kind: ev.kind, chunk: 0, total: 0 });
       } else if (ev.type === "compression.progress") {
@@ -283,6 +330,8 @@ export default function App() {
     setError(null);
     setMessages([]);
     setHasMore(false);
+    setRemoteGen(null);
+    setRemoteText("");
     setCompInfo({ summary: null, untilId: null, kind: null });
     setCtxEstimate(0);
     setSummaryOpen(false);
@@ -326,6 +375,8 @@ export default function App() {
     setActiveId(null);
     setMessages([]);
     setHasMore(false);
+    setRemoteGen(null);
+    setRemoteText("");
     setTotals({ tokens_in: 0, tokens_out: 0, message_count: 0 });
     setStreaming("");
     setStreamReasoning("");
@@ -376,6 +427,7 @@ export default function App() {
     if (!content || busy) return;
     setInput("");
     setError(null);
+    busyRef.current = true;
     setBusy(true);
     setStreaming("");
     setStreamReasoning("");
@@ -457,6 +509,7 @@ export default function App() {
       if (e.status === 404 && startingId) handleStaleConversation(startingId);
     } finally {
       abortRef.current = null;
+      busyRef.current = false;
       if (streamTimerRef.current) {
         clearTimeout(streamTimerRef.current);
         streamTimerRef.current = null;
@@ -645,6 +698,14 @@ export default function App() {
               </Fragment>
             ))}
 
+            {remoteGenerating && remoteText ? (
+              <article className="msg assistant">
+                <div className="msg-role">MiMo</div>
+                <Markdown>{remoteText}</Markdown>
+                <span className="caret" />
+              </article>
+            ) : null}
+
             {busy && (
               <article className="msg assistant">
                 <div className="msg-role">MiMo</div>
@@ -663,6 +724,11 @@ export default function App() {
         </div>
 
         <div className="dock">
+          {remoteGenerating && (
+            <div className="compress-status progress">
+              另一个窗口正在生成…
+            </div>
+          )}
           {compression && (
             <div className={`compress-status ${compression.phase}`}>
               {compression.phase === "started" &&

@@ -111,6 +111,14 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _is_slow(messages: list) -> bool:
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            content = m.get("content") or ""
+            return isinstance(content, str) and "慢速" in content
+    return False
+
+
 def _is_long(messages: list) -> bool:
     # Only the latest user turn decides the reply length: older turns (and the
     # compression summary) may legitimately contain the keyword as well.
@@ -162,6 +170,7 @@ async def chat_completions(request: Request):
         }
 
     reply = long_reply() if _is_long(messages) else short_reply()
+    chunk_delay = 0.25 if _is_slow(messages) else 0.02
 
     async def gen():
         yield _sse(_chunk(model, {"role": "assistant", "content": ""}))
@@ -170,7 +179,7 @@ async def chat_completions(request: Request):
             await asyncio.sleep(0.3)
         for i in range(0, len(reply), 60):
             yield _sse(_chunk(model, {"content": reply[i : i + 60]}))
-            await asyncio.sleep(0.02)
+            await asyncio.sleep(chunk_delay)
         yield _sse(_chunk(model, {}, finish_reason="stop"))
         yield _sse(_usage_chunk(model))
         yield "data: [DONE]\n\n"

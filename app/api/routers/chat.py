@@ -22,7 +22,7 @@ from ...models import Message
 from ...repositories import conversations as conversations_repo
 from ...repositories import messages as messages_repo
 from ...schemas import ChatRequest
-from ...schemas.serializers import conv_dict, make_title
+from ...schemas.serializers import conv_dict, make_title, msg_dict
 from ...services import compression, event_bus, jobs, llm
 from ..deps import current_user
 
@@ -131,6 +131,7 @@ async def chat(
         )
 
     conv_payload = conv_dict(conv)
+    generation_id = uuid.uuid4().hex
     user_msg_id = user_msg.id
     conv_id = conv.id
     user_id = str(user.id)
@@ -166,7 +167,7 @@ async def chat(
         reasoning_ms: int | None,
         tokens_in: int | None,
         tokens_out: int | None,
-    ) -> int | None:
+    ) -> dict | None:
         async with SessionLocal() as s:
             m = Message(
                 conversation_id=conv_id,
@@ -189,7 +190,13 @@ async def chat(
                 else:
                     conv_row.updated_at = func.now()
             await s.commit()
-            return m.id
+            if conv_row is not None:
+                await s.refresh(conv_row)
+            return {
+                "id": m.id,
+                "message": msg_dict(m),
+                "conversation": conv_dict(conv_row) if conv_row is not None else None,
+            }
 
     async def event_stream():
         started = time.monotonic()
@@ -203,13 +210,45 @@ async def chat(
             user_id,
             int(sent_chars[0] / 1.4),
         )
+        await event_bus.publish(
+            user_id,
+            {
+                "type": "chat.started",
+                "conversation_id": str(conv_id),
+                "generation_id": generation_id,
+            },
+        )
         yield _json_sse(
             {
                 "type": "meta",
                 "conversation": conv_payload,
                 "user_message_id": user_msg_id,
+                "generation_id": generation_id,
             }
         )
+        pending_delta: list[str] = []
+        last_delta_flush = time.monotonic()
+
+        async def flush_deltas(force: bool = False) -> None:
+            nonlocal last_delta_flush
+            if not pending_delta:
+                return
+            now = time.monotonic()
+            if not force and now - last_delta_flush < 0.15:
+                return
+            text = "".join(pending_delta)
+            pending_delta.clear()
+            last_delta_flush = now
+            await event_bus.publish(
+                user_id,
+                {
+                    "type": "chat.delta",
+                    "conversation_id": str(conv_id),
+                    "generation_id": generation_id,
+                    "text": text,
+                },
+            )
+
         content_parts: list[str] = []
         reasoning_parts: list[str] = []
         tokens_in: int | None = None
@@ -258,6 +297,8 @@ async def chat(
                             content_parts.append(piece)
                             chunks_count += 1
                             yield _json_sse({"type": "delta", "text": piece})
+                            pending_delta.append(piece)
+                            await flush_deltas()
                     usage = getattr(chunk, "usage", None)
                     if usage:
                         tokens_in = usage.prompt_tokens
@@ -273,7 +314,18 @@ async def chat(
                 tokens_in,
                 tokens_out,
             )
-            raise
+            try:
+                await event_bus.publish(
+                    user_id,
+                    {
+                        "type": "chat.cancelled",
+                        "conversation_id": str(conv_id),
+                        "generation_id": generation_id,
+                        "reason": "cancelled",
+                    },
+                )
+            finally:
+                raise
         except Exception as e:
             status = "error"
             if isinstance(e, ServiceError):
@@ -289,6 +341,15 @@ async def chat(
                 t_content,
                 tokens_in,
                 tokens_out,
+            )
+            await event_bus.publish(
+                user_id,
+                {
+                    "type": "chat.cancelled",
+                    "conversation_id": str(conv_id),
+                    "generation_id": generation_id,
+                    "reason": "error",
+                },
             )
             yield _json_sse({"type": "error", "message": message})
             return
@@ -312,15 +373,46 @@ async def chat(
         text_out = "".join(content_parts)
         reasoning_out = "".join(reasoning_parts)
         if not text_out and not reasoning_out:
+            await event_bus.publish(
+                user_id,
+                {
+                    "type": "chat.cancelled",
+                    "conversation_id": str(conv_id),
+                    "generation_id": generation_id,
+                    "reason": "empty",
+                },
+            )
             yield _json_sse({"type": "error", "message": "模型没有返回内容，再试一次"})
             return
-        mid = await persist_assistant(
+        await flush_deltas(force=True)
+        snapshot = await persist_assistant(
             text_out,
             reasoning_out,
             _reasoning_ms(t_reasoning, t_content),
             tokens_in,
             tokens_out,
         )
+        if snapshot is None:
+            yield _json_sse({"type": "error", "message": "消息保存失败"})
+            return
+        await event_bus.publish(
+            user_id,
+            {
+                "type": "chat.completed",
+                "conversation_id": str(conv_id),
+                "generation_id": generation_id,
+                "message": snapshot["message"],
+            },
+        )
+        if snapshot["conversation"] is not None:
+            await event_bus.publish(
+                user_id,
+                {
+                    "type": "conversation.updated",
+                    "conversation": snapshot["conversation"],
+                },
+            )
+        mid = snapshot["id"]
         yield _json_sse(
             {
                 "type": "done",
