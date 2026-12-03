@@ -29,13 +29,14 @@ ignore = ["B008"]
 
 [tool.coverage.run]
 source = ["app"]
+branch = true
 concurrency = ["thread", "greenlet"]
 
 [tool.mypy]
 python_version = "3.13"
 ignore_missing_imports = true
 warn_unused_ignores = true
-check_untyped_defs = false
+check_untyped_defs = true
 
 [tool.coverage.report]
 show_missing = true

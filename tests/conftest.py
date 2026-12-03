@@ -180,8 +180,3 @@ def fake_llm(monkeypatch) -> FakeLLM:
     return stub
 
 
-def pytest_configure(config):
-    # Surface the effective infra targets once, without leaking credentials.
-    config.addinivalue_line(
-        "markers", "migration: schema-mutating alembic roundtrip test"
-    )

@@ -8,3 +8,11 @@ web/dist/
 .pytest_cache/
 .DS_Store
 Thumbs.db
+.coverage
+coverage.xml
+reports/
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+test-results/
+playwright-report/

@@ -52,24 +52,34 @@ def _with_redis_db(url: str, db: int) -> str:
 
 
 def configure() -> dict[str, str]:
-    """Point the application at throw-away infrastructure (idempotent)."""
+    """Point the application at throw-away infrastructure.
+
+    Precedence for the database URL:
+    1. ``TEST_DATABASE_URL`` — explicit test database (must be ``novels_test``);
+       lets CI pass a bootstrap URL via ``DATABASE_URL`` while tests stay guarded.
+    2. ``DATABASE_URL`` from env/.env — rewritten to ``novels_test``; a URL that
+       already targets ``novels_test`` is accepted as-is (idempotent re-init).
+    """
     dotenv = _parse_dotenv(ROOT / ".env")
 
+    explicit_test = os.environ.get("TEST_DATABASE_URL", "").strip()
     prod_db_url = os.environ.get("DATABASE_URL") or dotenv.get("DATABASE_URL", "")
-    if not prod_db_url:
+    if not explicit_test and not prod_db_url:
         raise RuntimeError("DATABASE_URL missing from environment/.env")
 
-    prod_parts = urlsplit(prod_db_url)
-    if prod_parts.path.lstrip("/") in (TEST_DB_NAME, ""):
-        raise RuntimeError(
-            f"unexpected source database in DATABASE_URL: {prod_parts.path}"
-        )
+    if explicit_test:
+        if urlsplit(explicit_test).path.lstrip("/") != TEST_DB_NAME:
+            raise RuntimeError(
+                "TEST_DATABASE_URL must target the test database "
+                f"{TEST_DB_NAME}, got {urlsplit(explicit_test).path}"
+            )
+        test_db_url = _with_database(explicit_test, TEST_DB_NAME)
+    else:
+        test_db_url = _with_database(prod_db_url, TEST_DB_NAME)
 
     redis_url = os.environ.get("REDIS_URL") or dotenv.get(
         "REDIS_URL", "redis://127.0.0.1:6379/0"
     )
-
-    test_db_url = _with_database(prod_db_url, TEST_DB_NAME)
     test_redis_url = _with_redis_db(redis_url, TEST_REDIS_DB)
 
     # Paranoia: never let the suite touch production targets.

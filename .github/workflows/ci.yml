@@ -34,7 +34,9 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_test
+      # Bootstrap connection; tests rewrite/validate the target via TEST_DATABASE_URL.
+      DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/postgres
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_test
       REDIS_URL: redis://127.0.0.1:6379/13
       MIMO_API_KEY: test-key
       APP_ORIGIN: http://127.0.0.1:8000
@@ -53,12 +55,25 @@ jobs:
         run: ruff format --check app tests migrations scripts
       - name: Type check
         run: mypy app
-      - name: Migrate
+      - name: Build frontend dist
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build frontend assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Migrate novels_test
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:root@127.0.0.1:5432/novels_test
         run: alembic upgrade head
       - name: Tests with coverage gate
         run: >
           pytest -q
-          --cov=app --cov-report=term --cov-report=xml:reports/coverage.xml
+          --cov=app --cov-branch --cov-report=term --cov-report=xml:reports/coverage.xml
           --cov-fail-under=95
           --junitxml=reports/junit.xml
       - name: Upload backend reports
@@ -121,7 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install psql client
-        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client redis-tools
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"

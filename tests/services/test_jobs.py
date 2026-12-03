@@ -409,7 +409,6 @@ class TestReclaimStale:
         self, compress_spy, monkeypatch
     ):
         monkeypatch.setattr(jobs, "RECLAIM_IDLE_MS", 0)
-        jobs.consumer_redis.xpending_range  # noqa: B018 - ensure client exists
 
         async def fake_pending(*args, **kwargs):
             return [{"message_id": ""}]
