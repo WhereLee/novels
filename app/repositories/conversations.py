@@ -67,9 +67,15 @@ async def remove(session: AsyncSession, conv: Conversation) -> None:
     await session.execute(delete(Conversation).where(Conversation.id == conv.id))
 
 
-def apply_compression(conv: Conversation, summary: str, until_message_id: int) -> None:
+def apply_compression(
+    conv: Conversation,
+    summary: str,
+    until_message_id: int,
+    from_offset: int = 0,
+) -> None:
     conv.summary = summary
     conv.summary_until_id = until_message_id
+    conv.summary_from_offset = from_offset
     conv.context_tokens = 0
     conv.last_context_chars = 0
     conv.updated_at = func.now()

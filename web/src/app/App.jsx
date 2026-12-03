@@ -212,10 +212,14 @@ export default function App() {
           total: ev.total,
         }));
       } else if (ev.type === "compression.finished") {
-        setCompression((prev) => ({ ...(prev || {}), phase: "finished" }));
-        const id = activeIdRef.current;
-        if (id === ev.conversation_id) refreshMessages(id);
-        refreshConversations();
+        if (ev.skipped) {
+          setCompression({ phase: "skipped", kind: ev.kind });
+        } else {
+          setCompression((prev) => ({ ...(prev || {}), phase: "finished" }));
+          const id = activeIdRef.current;
+          if (id === ev.conversation_id) refreshMessages(id);
+          refreshConversations();
+        }
       } else if (ev.type === "compression.failed") {
         setCompression((prev) => ({
           ...(prev || {}),
@@ -304,10 +308,14 @@ export default function App() {
 
   useEffect(() => {
     if (!compression) return;
-    if (compression.phase === "finished" || compression.phase === "failed") {
+    if (
+      compression.phase === "finished" ||
+      compression.phase === "failed" ||
+      compression.phase === "skipped"
+    ) {
       const t = setTimeout(
         () => setCompression(null),
-        compression.phase === "failed" ? 6000 : 2500
+        compression.phase === "finished" ? 2500 : compression.phase === "skipped" ? 4000 : 6000
       );
       return () => clearTimeout(t);
     }
@@ -747,6 +755,10 @@ export default function App() {
                 `${compression.kind === "auto" ? "自动压缩" : "压缩"}失败：${
                   compression.message || "请稍后重试"
                 }`}
+              {compression.phase === "skipped" &&
+                (compression.kind === "auto"
+                  ? "上下文已超预算，但当前没有可折叠的历史（单条消息过长）"
+                  : "当前没有可折叠的历史")}
             </div>
           )}
           <Composer

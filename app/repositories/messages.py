@@ -6,6 +6,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..models import Message
 
 
+async def get_by_id(session: AsyncSession, message_id: int) -> Message | None:
+    return await session.get(Message, message_id)
+
+
 async def list_all(session: AsyncSession, conversation_id: uuid.UUID) -> list[Message]:
     rows = await session.scalars(
         select(Message)

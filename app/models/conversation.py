@@ -36,6 +36,9 @@ class Conversation(Base):
     )
     summary: Mapped[str | None] = mapped_column(Text)
     summary_until_id: Mapped[int | None] = mapped_column(BigInteger)
+    summary_from_offset: Mapped[int] = mapped_column(
+        Integer, server_default=text("0"), nullable=False
+    )
     context_tokens: Mapped[int] = mapped_column(
         BigInteger, server_default=text("0"), nullable=False
     )

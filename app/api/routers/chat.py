@@ -151,6 +151,20 @@ async def chat(
                         + c.summary,
                     }
                 )
+            if c is not None and c.summary_until_id:
+                boundary = await messages_repo.get_by_id(s, c.summary_until_id)
+                if boundary is not None and c.summary_from_offset < len(
+                    boundary.content
+                ):
+                    if boundary.role in ("user", "assistant"):
+                        hist.append(
+                            {
+                                "role": boundary.role,
+                                "content": boundary.content[
+                                    c.summary_from_offset :
+                                ],
+                            }
+                        )
             hist += [
                 {"role": m.role, "content": m.content}
                 for m in rows

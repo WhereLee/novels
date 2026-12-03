@@ -23,7 +23,7 @@
 | `conversation.deleted` | `id` | 会话被删除 |
 | `compression.started` | `conversation_id`, `kind` | 压缩任务开始 |
 | `compression.progress` | `conversation_id`, `chunk`, `total` | 分块进度 |
-| `compression.finished` | `conversation_id`, `until_message_id`, `summary_tokens`, `kind`；可含 `skipped: true` | 压缩完成或被策略跳过 |
+| `compression.finished` | `conversation_id`, `until_message_id`, `summary_from_offset`, `summary_tokens`, `kind`；可含 `skipped: true` | 压缩完成或被策略跳过（前端对 skipped 展示提示） |
 | `compression.failed` | `conversation_id`, `message` | 压缩失败（原因可展示） |
 
 客户端处理约定：
@@ -39,7 +39,7 @@
 - 窗口外：游标失效，v1 依赖客户端聚焦/错误时的全量刷新兜底
 - v2 计划：新增 `resync_required` 显式重同步信号与聊天广播事件（见下）
 
-## 规划中的 v2（未实现，客户端可先行忽略）
+## v2（已实现）
 
 | type | 载荷 | 语义 |
 |---|---|---|
@@ -48,5 +48,7 @@
 | `chat.completed` | `conversation_id`, `generation_id`, `message`（权威快照） | 生成完成，客户端合并消息并刷新用量 |
 | `chat.cancelled` | `conversation_id`, `generation_id` | 生成被取消/失败 |
 | `resync_required` | 无 | 游标早于窗口，客户端必须全量刷新 |
+
+压缩边界语义（v2 起）：`summary_until_id` 消息是**部分折叠**时，`summary_from_offset` 表示该消息被计入摘要的前缀字符数；历史重建 = 摘要 + 边界消息后缀 + 其后全部消息。旧数据（v1）迁移时 offset 回填为边界消息全长，语义等价于整条折叠。
 
 v2 权威性规则：`chat.delta` 仅作预览（可丢、可乱序风险由客户端限频），`chat.completed.message` 为唯一权威事实。

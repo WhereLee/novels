@@ -14,6 +14,7 @@ def conv_dict(c: Conversation) -> dict:
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
         "summary_until_id": c.summary_until_id,
+        "summary_from_offset": c.summary_from_offset,
         "context_tokens": c.context_tokens,
         "auto_compress": c.auto_compress,
         "context_limit": c.context_limit,

@@ -43,6 +43,10 @@ async def estimate_context_tokens(
     total = await messages_repo.sum_content_chars(
         session, conv.id, conv.summary_until_id
     )
+    if conv.summary_until_id:
+        boundary = await messages_repo.get_by_id(session, conv.summary_until_id)
+        if boundary is not None:
+            total += max(0, len(boundary.content) - conv.summary_from_offset)
     if conv.summary:
         total += len(conv.summary)
     return int((total + extra_chars) / chars_per_token(conv))
@@ -62,33 +66,36 @@ async def _release_lock(conv_id) -> None:
     await redis.delete(f"{LOCK_PREFIX}{conv_id}")
 
 
-def _chunk_items(items: list[Message], max_chars: int) -> list[list[Message]]:
-    chunks: list[list[Message]] = []
-    current: list[Message] = []
+def _chunk_items(
+    items: list[tuple[Message, str]], max_chars: int
+) -> list[list[tuple[Message, str]]]:
+    chunks: list[list[tuple[Message, str]]] = []
+    current: list[tuple[Message, str]] = []
     size = 0
-    for m in items:
-        length = len(m.content)
+    for m, text in items:
+        length = len(text)
         if current and size + length > max_chars:
             chunks.append(current)
             current = []
             size = 0
-        current.append(m)
+        current.append((m, text))
         size += length
     if current:
         chunks.append(current)
     return chunks
 
 
-def _transcript(items: list[Message]) -> str:
+def _transcript(items: list[tuple[Message, str]]) -> str:
     lines = []
-    for m in items:
+    for m, text in items:
         role = "用户" if m.role == "user" else "助手"
-        lines.append(f"[#{m.id}] {role}：{m.content}")
+        note = "" if len(text) == len(m.content) else "（仅前段，后文保留）"
+        lines.append(f"[#{m.id}] {role}：{text}{note}")
     return "\n\n".join(lines)
 
 
 async def _summarize(
-    model: str, old_summary: str | None, items: list[Message]
+    model: str, old_summary: str | None, items: list[tuple[Message, str]]
 ) -> tuple[str, int | None, int | None]:
     client = llm.client()
     system = SUMMARY_SYSTEM_PROMPT.format(max_tokens=settings.summary_max_tokens)
@@ -131,11 +138,23 @@ async def compress_conversation(
             {"type": "compression.started", "conversation_id": conv_id, "kind": kind},
         )
         rows = await messages_repo.list_all(session, conv.id)
-        window = [
-            m for m in rows if not conv.summary_until_id or m.id > conv.summary_until_id
-        ]
+        effective: list[tuple[Message, str]] = []
+        if conv.summary_until_id:
+            boundary_row = await messages_repo.get_by_id(session, conv.summary_until_id)
+            if boundary_row is not None and conv.summary_from_offset < len(
+                boundary_row.content
+            ):
+                effective.append(
+                    (
+                        boundary_row,
+                        boundary_row.content[conv.summary_from_offset :],
+                    )
+                )
+        for m in rows:
+            if not conv.summary_until_id or m.id > conv.summary_until_id:
+                effective.append((m, m.content))
         cpt = chars_per_token(conv)
-        total_chars = sum(len(m.content) for m in window)
+        total_chars = sum(len(text) for _, text in effective)
         if total_chars < keep * cpt * 1.1 and not conv.summary:
             if allow_skip:
                 await event_bus.publish(
@@ -151,15 +170,25 @@ async def compress_conversation(
                 return {"skipped": True}
             raise ServiceError("当前对话还很短，无需压缩")
         keep_chars = keep * cpt
-        cut_idx = len(window)
-        acc = 0
-        for i in range(len(window) - 1, -1, -1):
-            acc += len(window[i].content)
+        fold_end = 0
+        partial = 0
+        foldable = False
+        acc = 0.0
+        for i in range(len(effective) - 1, -1, -1):
+            text = effective[i][1]
             if acc >= keep_chars:
-                cut_idx = i
+                fold_end = i + 1
+                partial = 0
+                foldable = True
                 break
-        fold = window[:cut_idx]
-        if not fold:
+            if acc + len(text) > keep_chars:
+                need = int(keep_chars - acc)
+                partial = len(text) - need
+                fold_end = i
+                foldable = partial > 0 or i > 0
+                break
+            acc += len(text)
+        if not foldable:
             if allow_skip:
                 await event_bus.publish(
                     user_id,
@@ -176,9 +205,23 @@ async def compress_conversation(
                 )
                 return {"skipped": True}
             raise ServiceError("没有可压缩的新增历史")
-        until_id = fold[-1].id
+        fold_items: list[tuple[Message, str]] = effective[:fold_end]
+        if partial > 0:
+            boundary_msg, visible = effective[fold_end]
+            fold_items = fold_items + [(boundary_msg, visible[:partial])]
+            base_offset = (
+                conv.summary_from_offset
+                if conv.summary_until_id == boundary_msg.id
+                else 0
+            )
+            until_id = boundary_msg.id
+            new_offset = base_offset + partial
+        else:
+            last_msg, _ = fold_items[-1]
+            until_id = last_msg.id
+            new_offset = len(last_msg.content)
         chunk_cap = int(settings.compress_chunk_tokens * cpt)
-        chunks = _chunk_items(fold, chunk_cap)
+        chunks = _chunk_items(fold_items, chunk_cap)
         summary = conv.summary
         tin: int | None = None
         tout: int | None = None
@@ -207,13 +250,14 @@ async def compress_conversation(
                 kind=kind,
                 model=settings.compress_model,
                 until_message_id=until_id,
+                char_offset=new_offset,
                 keep_tokens=keep,
                 input_tokens=tin,
                 output_tokens=tout,
                 summary=summary,
             ),
         )
-        conversations_repo.apply_compression(conv, summary, until_id)
+        conversations_repo.apply_compression(conv, summary, until_id, new_offset)
         await session.commit()
         await session.refresh(conv)
         est = int(len(summary) / cpt)
@@ -223,6 +267,7 @@ async def compress_conversation(
                 "type": "compression.finished",
                 "conversation_id": conv_id,
                 "until_message_id": until_id,
+                "summary_from_offset": new_offset,
                 "summary_tokens": est,
                 "kind": kind,
             },
@@ -232,13 +277,14 @@ async def compress_conversation(
             {"type": "conversation.updated", "conversation": conv_dict(conv)},
         )
         logger.info(
-            "compressed conv=%s kind=%s until=%s chunks=%d fold=%d keep=%d "
+            "compressed conv=%s kind=%s until=%s offset=%d chunks=%d fold=%d keep=%d "
             "summary_tokens=%d in=%s out=%s duration_ms=%d",
             conv_id,
             kind,
             until_id,
+            new_offset,
             len(chunks),
-            len(fold),
+            len(fold_items),
             keep,
             est,
             tin,
@@ -247,8 +293,9 @@ async def compress_conversation(
         )
         return {
             "until_message_id": until_id,
+            "summary_from_offset": new_offset,
             "summary_tokens": est,
-            "fold_count": len(fold),
+            "fold_count": len(fold_items),
         }
     except ServiceError as e:
         await event_bus.publish(
