@@ -178,5 +178,3 @@ def fake_llm(monkeypatch) -> FakeLLM:
     stub = FakeLLM(monkeypatch)
     stub.use()
     return stub
-
-

@@ -82,6 +82,36 @@ class TestChatGuards:
         assert resp.status_code == 404
         assert resp.json()["detail"] == "会话不存在"
 
+    async def test_rate_limit_blocks_before_llm_and_recovers(self, auth_user, fake_llm):
+        """G3: the per-user chat limiter must reject before the upstream call."""
+        from app.core.redis import redis as app_redis
+
+        stream = fake_llm.use()
+        key = f"novels:rl:chat:{auth_user.id}"
+        await app_redis.set(key, 30, ex=60)
+
+        blocked = await auth_user.client.post("/api/chat", json={"content": "hi"})
+        assert blocked.status_code == 429
+        assert "操作过于频繁" in blocked.json()["detail"]
+        # the fake stream was never entered/consumed: no LLM work happened
+        assert fake_llm.calls == []
+        assert stream.entered is False
+        assert stream.consumed == 0
+        assert await app_redis.ttl(key) > 0
+
+        await app_redis.delete(key)
+        allowed = await auth_user.client.post("/api/chat", json={"content": "hi"})
+        assert allowed.status_code == 200
+        assert TYPES(parse_sse(allowed.text)) == [
+            "meta",
+            "reasoning",
+            "delta",
+            "delta",
+            "done",
+        ]
+        assert len(fake_llm.calls) == 1
+        assert stream.consumed > 0
+
 
 class TestChatHappyPath:
     async def test_stream_events_and_persistence(self, auth_user, fake_llm, db):
@@ -383,6 +413,94 @@ class TestChatAutoCompression:
         assert forced == ["auto"]
         assert TYPES(events) == ["meta", "delta", "done"]
         assert events[1]["text"] == "成功"
+
+
+class TestChatResumesAfterAutoCompression:
+    """G2-B: a compression worker commits through its own session while the
+    chat request holds its own Conversation instance. After the job reports
+    done the route must refresh that instance (not reuse stale attributes and
+    not leave it expired, which would raise MissingGreenlet on access)."""
+
+    async def test_chat_streams_and_persists_after_worker_commits_compression(
+        self, auth_user, fake_llm, db, monkeypatch, conversation_factory
+    ):
+        from app.core.db import SessionLocal
+        from app.services import compression, jobs
+
+        conv = await conversation_factory(auth_user)
+        seeded = await seed_messages(db, conv.id, 4, content="旧内容")
+        summary_text = "压缩摘要：前四轮讨论的结论"
+        until_id = seeded[-1].id
+
+        async def huge_estimate(session, conversation, extra_chars=0):
+            return 10**9
+
+        async def worker_commit_stub(
+            session, conversation, user_id, kind, keep_tokens=None
+        ):
+            # Simulate the worker: it commits summary/summary_until_id through
+            # an independent SessionLocal before the job state becomes done.
+            async with SessionLocal() as worker_session:
+                row = await worker_session.get(Conversation, conversation.id)
+                assert row is not None
+                row.summary = summary_text
+                row.summary_until_id = until_id
+                row.context_tokens = 0
+                row.last_context_chars = 0
+                await worker_session.commit()
+            return {"state": "done"}
+
+        monkeypatch.setattr(compression, "estimate_context_tokens", huge_estimate)
+        monkeypatch.setattr(jobs, "enqueue_and_wait", worker_commit_stub)
+
+        resp = await auth_user.client.post(
+            "/api/chat",
+            json={"conversation_id": str(conv.id), "content": "压缩后继续"},
+        )
+        assert resp.status_code == 200
+        events = parse_sse(resp.text)
+        assert TYPES(events)[0] == "meta"
+        assert TYPES(events)[-1] == "done"
+
+        # meta must carry the worker-committed value: the old, stale conv
+        # object would still report summary_until_id=None here.
+        meta = events[0]["conversation"]
+        assert meta["id"] == str(conv.id)
+        assert meta["summary_until_id"] == until_id
+
+        # The history sent upstream starts with the fresh summary and only
+        # keeps messages newer than summary_until_id.
+        history = fake_llm.calls[0]["messages"]
+        assert history[0]["role"] == "system"
+        assert summary_text in history[0]["content"]
+        assert history[1:] == [{"role": "user", "content": "压缩后继续"}]
+
+        done = events[-1]
+        assert (done["tokens_in"], done["tokens_out"]) == (11, 22)
+
+        rows = await _messages(db, str(conv.id))
+        assert [m.role for m in rows[:4]] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert [(m.role, m.content) for m in rows[4:]] == [
+            ("user", "压缩后继续"),
+            ("assistant", "你好，世界"),
+        ]
+        assert rows[-1].id == done["message_id"]
+        assert (rows[-1].tokens_in, rows[-1].tokens_out) == (11, 22)
+
+        await db.refresh(conv)
+        assert conv.summary_until_id == until_id
+        assert conv.context_tokens == 33
+        sent_system = (
+            "以下为此前对话的压缩摘要，请作为背景继续对话：\n\n" + summary_text
+        )
+        assert conv.last_context_chars == (
+            len(sent_system) + len("压缩后继续") + len("你好，世界")
+        )
 
 
 class TestChatPersistenceFailure:

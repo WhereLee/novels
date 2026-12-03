@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 from helpers import create_conversation, create_user
+from sqlalchemy import inspect as sa_inspect
 
 from app.core.errors import ServiceError
 from app.services import jobs
@@ -191,6 +192,33 @@ class TestEnqueueAndWait:
         monkeypatch.setattr(jobs, "wait_for_job", fake_wait)
         data = await jobs.enqueue_and_wait(db, conv, str(user.id), "manual")
         assert data["state"] == "done"
+
+    async def test_caller_conversation_stays_readable_after_success(
+        self, db, monkeypatch
+    ):
+        """G2-B contract: enqueue_and_wait must not expire the caller's conv.
+
+        A worker-side commit happens elsewhere; the caller keeps using its own
+        instance right after the job resolves. If enqueue_and_wait expired it
+        (e.g. via session.expire_all()), attribute access here would raise
+        MissingGreenlet instead of returning values.
+        """
+        user, conv = await _conv(db)
+
+        async def fake_wait(job_id, timeout=jobs.WAIT_TIMEOUT):
+            return {"state": "done"}
+
+        monkeypatch.setattr(jobs, "wait_for_job", fake_wait)
+        data = await jobs.enqueue_and_wait(db, conv, str(user.id), "auto")
+
+        assert data["state"] == "done"
+        assert not sa_inspect(conv).expired
+        assert isinstance(conv.id, uuid.UUID)
+        assert conv.title == "测试会话"
+        assert conv.summary is None
+        assert conv.summary_until_id is None
+        assert conv.context_tokens == 0
+        assert conv.auto_compress is True
 
     async def test_joining_existing_job_waits_for_it(self, db, monkeypatch):
         user, conv = await _conv(db)

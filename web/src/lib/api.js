@@ -75,7 +75,9 @@ export async function streamChat({
       const body = await res.json();
       if (body.detail) message = body.detail;
     } catch {}
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
   }
 
   const reader = res.body.getReader();
@@ -90,9 +92,10 @@ export async function streamChat({
       const raw = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
       for (const line of raw.split("\n")) {
-        if (!line.startsWith("data: ")) continue;
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).replace(/^ /, "");
         try {
-          onEvent(JSON.parse(line.slice(6)));
+          onEvent(JSON.parse(payload));
         } catch {}
       }
     }

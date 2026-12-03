@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 
 from helpers import PASSWORD
@@ -212,6 +213,24 @@ class TestSessionLifecycle:
     async def test_tampered_cookie_is_rejected(self, client):
         client.cookies.set("novels_session", "forged-token")
         resp = await client.get("/api/auth/me")
+        assert resp.status_code == 401
+        assert "登录已过期" in resp.json()["detail"]
+
+    async def test_expired_session_key_returns_login_expired(self, register_user):
+        """G2-A: a session that lapses in Redis must yield 401, not a 500.
+
+        The key is expired through a real Redis PEXPIRE (no TTL value is
+        asserted); the endpoint must treat the vanished session as expired.
+        """
+        user = await register_user()
+        token = _cookie_token(user.response)
+        key = SESSION_PREFIX + token
+        assert await app_redis.exists(key) == 1
+
+        await app_redis.pexpire(key, 1)
+        await asyncio.sleep(0.05)
+
+        resp = await user.client.get("/api/auth/me")
         assert resp.status_code == 401
         assert "登录已过期" in resp.json()["detail"]
 
