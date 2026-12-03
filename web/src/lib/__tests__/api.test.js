@@ -232,6 +232,32 @@ describe("streamChat SSE 解析", () => {
 
     expect(events).toEqual([{ type: "no-space" }, { type: "real" }]);
   });
+
+  it("同一事件的多条 data: 行按规范以换行拼接后解析", async () => {
+    const chunks = [
+      encoder.encode('data: {"type":"delta",\ndata: "text":"分段"}\n\n'),
+    ];
+
+    const events = await collectEvents(chunks);
+
+    expect(events).toEqual([{ type: "delta", text: "分段" }]);
+  });
+
+  it("CRLF 行结尾同样按空行分帧", async () => {
+    const chunks = [encoder.encode('data: {"type":"done"}\r\n\r\n')];
+
+    const events = await collectEvents(chunks);
+
+    expect(events).toEqual([{ type: "done" }]);
+  });
+
+  it("仅含注释/event/id 行的块不触发 onEvent", async () => {
+    const chunks = [encoder.encode(": keepalive\nevent: ping\nid: 9\n\n")];
+
+    const events = await collectEvents(chunks);
+
+    expect(events).toEqual([]);
+  });
 });
 
 describe("streamChat 错误路径", () => {

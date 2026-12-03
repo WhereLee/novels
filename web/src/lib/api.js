@@ -87,17 +87,20 @@ export async function streamChat({
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
+    buffer = buffer.replace(/\r\n/g, "\n");
     let idx;
     while ((idx = buffer.indexOf("\n\n")) >= 0) {
-      const raw = buffer.slice(0, idx);
+      const block = buffer.slice(0, idx);
       buffer = buffer.slice(idx + 2);
-      for (const line of raw.split("\n")) {
+      const dataLines = [];
+      for (const line of block.split("\n")) {
         if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).replace(/^ /, "");
-        try {
-          onEvent(JSON.parse(payload));
-        } catch {}
+        dataLines.push(line.slice(5).replace(/^ /, ""));
       }
+      if (dataLines.length === 0) continue;
+      try {
+        onEvent(JSON.parse(dataLines.join("\n")));
+      } catch {}
     }
   }
 }
