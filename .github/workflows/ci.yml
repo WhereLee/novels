@@ -72,7 +72,7 @@ jobs:
         run: alembic upgrade head
       - name: Tests with coverage gate
         run: >
-          pytest -q
+          python -m pytest -q
           --cov=app --cov-branch --cov-report=term --cov-report=xml:reports/coverage.xml
           --cov-fail-under=95
           --junitxml=reports/junit.xml
