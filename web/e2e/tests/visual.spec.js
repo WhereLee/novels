@@ -52,6 +52,11 @@ test("visual: 空状态、聊天、压缩边界与用量弹层", async ({ page }
     timeout: 60_000,
   });
   await expect(page.getByTitle("停止生成")).toBeHidden({ timeout: 60_000 });
+  await page
+    .locator(".thread")
+    .evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
   await expect(page).toHaveScreenshot("chat.png", {
     animations: "disabled",
     maxDiffPixelRatio: 0.01,
@@ -73,6 +78,14 @@ test("visual: 空状态、聊天、压缩边界与用量弹层", async ({ page }
     timeout: 60_000,
   });
   await expect(page.getByTitle("停止生成")).toBeHidden({ timeout: 60_000 });
+  await expect(page.locator(".compress-status")).toHaveCount(0, {
+    timeout: 15_000,
+  });
+  await page
+    .locator(".thread")
+    .evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
   await expect(page).toHaveScreenshot("compressed.png", {
     animations: "disabled",
     maxDiffPixelRatio: 0.01,
